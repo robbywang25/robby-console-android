@@ -43,9 +43,8 @@ final class TokensModel {
         return tightest == null ? List.of() : List.of(new Period(null, tightest));
     }
     /**
-     * The small line under a Codex row on the 看板, as on iOS: Points (「正在用 Points」 once the default quota is spent or
-     * not allowed), then the reset cards with the earliest expiry among the available ones. Claude's line has its resets,
-     * then its reset cards. Null when there is nothing to say.
+     * A Codex row shows the fresh permission reading, Points balance and earliest reset card expiry.
+     * Claude's line shows its resets and reset cards. Null when there is nothing to say.
      */
     static String boardExtras(JSONObject account, boolean fresh, long now, java.time.ZoneId zone) {
         // Claude: both resets on the small line, the 5-hour one first. They come from resetsAt, so a stale reading still
@@ -60,11 +59,12 @@ final class TokensModel {
         }
         if (!"codex".equals(account.opt("product"))) return null;
         List<String> parts = new ArrayList<>();
+        if (fresh) parts.add(codexRouteLabel(account.optJSONObject("usageRoute")));
         JSONObject credits = account.optJSONObject("credits");
         if (credits != null) {
             Object left = credits.opt("remaining");
             if (Boolean.TRUE.equals(credits.opt("unlimited"))) parts.add("Points 不限量");
-            else if (left instanceof Number) parts.add((usesPoints(account) ? "正在用 Points " : "Points ") + new java.text.DecimalFormat("#,##0.#").format(((Number) left).doubleValue()));
+            else if (left instanceof Number) parts.add("Points " + new java.text.DecimalFormat("#,##0.#").format(((Number) left).doubleValue()));
         }
         String cards = cardsPart(account, now, zone); if (cards != null) parts.add(cards);
         if (parts.isEmpty()) return null;
@@ -102,15 +102,17 @@ final class TokensModel {
         Object p = r == null ? null : r.opt("provenance"); return "official-web".equals(p) || "owner-confirmed".equals(p) ? (String) p : null;
     }
     private static String monthDay(long ms, ZoneId zone) { java.time.LocalDate d = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate(); return d.getMonthValue() + "月" + d.getDayOfMonth() + "日"; }
-    /** iOS's rule: Codex is on Points when its default quota is spent or not allowed and a Points balance is known. */
-    static boolean usesPoints(JSONObject account) {
-        JSONObject credits = account.optJSONObject("credits"), route = account.optJSONObject("usageRoute");
-        if (!"codex".equals(account.opt("product")) || credits == null || !(credits.opt("remaining") instanceof Number)) return false;
-        JSONObject primary = null; JSONArray all = account.optJSONArray("windows");
-        if (all != null) for (int i = 0; i < all.length() && primary == null; i++) { JSONObject w = all.optJSONObject(i); if (w != null && "default".equals(w.opt("quotaGroup"))) primary = w; }
-        if (all != null) for (int i = 0; i < all.length() && primary == null; i++) { JSONObject w = all.optJSONObject(i); if (w != null && !"reserve".equals(w.opt("quotaGroup"))) primary = w; }
-        Double left = primary == null ? null : remaining(primary);
-        return (left != null && left == 0) || (route != null && Boolean.FALSE.equals(route.opt("defaultAllowed")));
+    /** Provider permissions describe eligibility at sampling time. Balances do not identify a billing route. */
+    private static String codexRouteLabel(JSONObject route) {
+        if (route == null) return "使用路径待确认";
+        Object ordinary = route.opt("defaultAllowed"), points = route.opt("pointsAllowed");
+        if (Boolean.TRUE.equals(ordinary)) return "套餐可用";
+        if (!Boolean.FALSE.equals(ordinary)) return "使用路径待确认";
+        if (Boolean.TRUE.equals(points)) return "预计使用 Points";
+        if (!Boolean.FALSE.equals(points)) return "使用路径待确认";
+        Object reserve = route.opt("reserveAllowed");
+        if (Boolean.TRUE.equals(reserve)) return "套餐和 Points 均不可用";
+        return Boolean.FALSE.equals(reserve) ? "无可用路径" : "使用路径待确认";
     }
     /** How long the Token cards and page wait before reading again: the server's refreshAfterSeconds within 15 s – 5 min, else 30 s. */
     static long refreshMs(JSONObject data) { int s = data == null ? 30 : data.optInt("refreshAfterSeconds", 30); return Math.max(15, Math.min(300, s <= 0 ? 30 : s)) * 1000L; }
@@ -364,14 +366,28 @@ final class TokensModel {
         if (all != null) for (int i = 0; i < all.length(); i++) { JSONObject w = all.optJSONObject(i); if (w != null) out.add(w); }
         return out;
     }
+    /** A cached Codex board still has to age its source and window readings between requests. */
+    static String boardStatus(JSONObject account, long now) {
+        if (!"codex".equals(account.opt("product"))) return account.optString("status");
+        String status = effectiveStatus(account, now);
+        if ("connected".equals(status) && !recent(account.opt("sourceCollectedAt"), now)) return "stale";
+        return status;
+    }
+    private static boolean recent(Object timestamp, long now) {
+        long seen = at(timestamp);
+        return seen >= 0 && now - seen <= 120_000L && seen <= now + 60_000L;
+    }
     /** The web's statusOf: a connected reading older than two minutes, or past a reset, is 待更新. */
     static String effectiveStatus(JSONObject a, long now) {
         String s = String.valueOf(a.opt("status"));
         if (!List.of("connected", "stale", "needs_auth", "unavailable", "not_configured").contains(s)) return "unavailable";
         if (!s.equals("connected")) return s;
-        long seen = at(a.opt("lastSuccessAt"));
-        if (seen < 0 || now - seen > 120_000L || seen > now + 60_000L) return "stale";
-        for (JSONObject w : windows(a)) { long r = at(w.opt("resetsAt")); if (r >= 0 && r <= now) return "stale"; }
+        if (!recent(a.opt("lastSuccessAt"), now)) return "stale";
+        for (JSONObject w : windows(a)) {
+            if ("codex".equals(a.opt("product")) && "reserve".equals(w.opt("quotaGroup"))) continue;
+            long reset = at(w.opt("resetsAt"));
+            if (reset >= 0 && reset <= now) return "stale";
+        }
         return s;
     }
     static String number(double v) { return new java.text.DecimalFormat("#,##0.##").format(v); }

@@ -62,17 +62,61 @@ public final class TokensModelTest {
                 .put("resetCredits", new org.json.JSONObject().put("available", 2).put("applicable", 1).put("cards", new org.json.JSONArray()
                         .put(new org.json.JSONObject().put("status", "available").put("expiresAt", "2026-10-20T04:00:00Z"))
                         .put(new org.json.JSONObject().put("status", "redeemed").put("expiresAt", "2026-10-18T04:00:00Z"))));
-        assertEquals("Points 1,250 · 重置卡 2 张 · 最近 10月20日到期", TokensModel.boardExtras(codex, true, now, zone));
+        assertEquals("使用路径待确认 · Points 1,250 · 重置卡 2 张 · 最近 10月20日到期", TokensModel.boardExtras(codex, true, now, zone));
         assertEquals("上次 Points 1,250 · 重置卡 2 张 · 最近 10月20日到期", TokensModel.boardExtras(codex, false, now, zone));
-        codex.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 0);
-        assertTrue(TokensModel.boardExtras(codex, true, now, zone).startsWith("正在用 Points 1,250"));
-        codex.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 40);
-        codex.put("usageRoute", new org.json.JSONObject().put("defaultAllowed", false));
-        assertTrue("default quota not allowed", TokensModel.usesPoints(codex));
         org.json.JSONObject plain = new org.json.JSONObject().put("product", "codex").put("resetCredits", new org.json.JSONObject().put("available", 0).put("cards", new org.json.JSONArray()));
-        assertEquals("重置卡 0 张", TokensModel.boardExtras(plain, true, now, zone));
-        assertNull("nothing to add", TokensModel.boardExtras(new org.json.JSONObject().put("product", "codex"), true, now, zone));
+        assertEquals("使用路径待确认 · 重置卡 0 张", TokensModel.boardExtras(plain, true, now, zone));
+        assertEquals("使用路径待确认", TokensModel.boardExtras(new org.json.JSONObject().put("product", "codex"), true, now, zone));
         assertNull("only Codex gets the line", TokensModel.boardExtras(new org.json.JSONObject().put("product", "claude").put("credits", new org.json.JSONObject().put("remaining", 5).put("unlimited", false)), true, now, zone));
+    }
+    private static String codexBoard(org.json.JSONObject a, long now) {
+        boolean fresh = "connected".equals(TokensModel.boardStatus(a, now));
+        return TokensModel.boardExtras(a, fresh, now, SHANGHAI);
+    }
+    @Test public void codexBoardReadsExplicitPermissionsSeparatelyFromBalances() throws Exception {
+        org.json.JSONObject a = codexTile().put("sourceCollectedAt", iso(T));
+        a.remove("resetCredits");
+        a.getJSONObject("credits").put("remaining", 0);
+        a.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 0);
+        for (String[] row : new String[][] {
+            {"{}", "使用路径待确认"},
+            {"{pointsAllowed:true,reserveAllowed:true}", "使用路径待确认"},
+            {"{defaultAllowed:true,pointsAllowed:true}", "套餐可用"},
+            {"{defaultAllowed:false}", "使用路径待确认"},
+            {"{defaultAllowed:false,pointsAllowed:'true'}", "使用路径待确认"},
+            {"{defaultAllowed:false,pointsAllowed:true,reserveAllowed:true}", "预计使用 Points"},
+            {"{defaultAllowed:false,pointsAllowed:false,reserveAllowed:true}", "套餐和 Points 均不可用"},
+            {"{defaultAllowed:false,pointsAllowed:false,reserveAllowed:false}", "无可用路径"},
+            {"{defaultAllowed:false,pointsAllowed:false,reserveAllowed:null}", "使用路径待确认"}
+        }) {
+            a.put("usageRoute", new org.json.JSONObject(row[0]));
+            assertEquals(row[0], row[1] + " · Points 0", codexBoard(a, T));
+        }
+        a.put("usageRoute", new org.json.JSONObject("{defaultAllowed:false,pointsAllowed:true}"));
+        a.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 40);
+        a.put("credits", org.json.JSONObject.NULL);
+        assertEquals("预计使用 Points", codexBoard(a, T));
+        a.put("credits", new org.json.JSONObject("{remaining:null,unlimited:true}"));
+        assertEquals("预计使用 Points · Points 不限量", codexBoard(a, T));
+    }
+    @Test public void expiredCodexSourceKeepsTheLastBalanceAndHidesItsRoute() throws Exception {
+        org.json.JSONObject a = codexTile().put("usageRoute", new org.json.JSONObject("{defaultAllowed:false,pointsAllowed:true}"));
+        a.remove("resetCredits");
+        a.getJSONObject("credits").put("remaining", 15);
+        for (Object source : new Object[]{org.json.JSONObject.NULL, iso(T - 120_001), iso(T + 60_001)}) {
+            a.put("sourceCollectedAt", source);
+            assertEquals("上次 Points 15", codexBoard(a, T));
+            assertEquals(source, a.get("sourceCollectedAt"));
+        }
+        a.put("sourceCollectedAt", iso(T)).put("lastSuccessAt", iso(T - 120_001));
+        assertEquals("上次 Points 15", codexBoard(a, T));
+        a.put("lastSuccessAt", iso(T)).put("status", "stale");
+        assertEquals("上次 Points 15", codexBoard(a, T));
+        a.put("status", "connected");
+        a.getJSONArray("windows").put(window("reserve", "Reserve", 0, "reserve").put("resetsAt", iso(T)));
+        assertEquals("预计使用 Points · Points 15", codexBoard(a, T));
+        a.getJSONArray("windows").getJSONObject(0).put("resetsAt", iso(T));
+        assertEquals("上次 Points 15", codexBoard(a, T));
     }
     static final java.time.ZoneId SHANGHAI = java.time.ZoneId.of("Asia/Shanghai");
     static final long T = java.time.Instant.parse("2026-10-17T02:00:00Z").toEpochMilli();

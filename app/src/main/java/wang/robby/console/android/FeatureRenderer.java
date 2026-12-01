@@ -177,7 +177,7 @@ public final class FeatureRenderer {
                     String priority = TokensModel.widgetPriority(a);
                     if (priority == null && cat != null) priority = TokensModel.widgetPriority(cat);
                     if ("hidden".equals(priority) || (priority == null && TokensModel.isUnsubscribed(a, cat))) continue;
-                    String st = a.optString("status"); shown++;
+                    String st = TokensModel.boardStatus(a, now); shown++;
                     String title = TokensModel.productName(a, cat); rowsShown.add(new String[]{a.optString("id"), title});
                     List<TokensModel.Period> periods = TokensModel.boardWindows(a);
                     Double min = null; for (TokensModel.Period pd : periods) { Double pc = TokensModel.remaining(pd.window); if (pc != null && (min == null || pc < min)) min = pc; }
