@@ -17,6 +17,33 @@ public final class DashboardTest {
         assertEquals(List.of("openai", "services"), Dashboard.parse("openai, nope ,services,openai"));
         assertEquals("openai,services", Dashboard.serialize(List.of("openai", "x", "services", "openai")));
     }
+    @Test public void oversizedSavedLayoutFallsBackToDefaults() {
+        assertEquals("unknown text is bounded", Dashboard.DEFAULT, Dashboard.parse("x".repeat(Dashboard.MAX_SAVED_LENGTH + 1)));
+        assertEquals("repeated valid cards must not bypass the bound", Dashboard.DEFAULT, Dashboard.parse("tokens,".repeat(100_000)));
+    }
+    @Test public void largestLayoutKeepsEveryCardAndItsCustomOrder() {
+        List<String> ids = allCardIds();
+        java.util.Collections.reverse(ids);
+        String saved = String.join(",", ids);
+        assertEquals(ids, Dashboard.parse(saved));
+        assertEquals(saved, Dashboard.serialize(ids));
+        assertTrue("the length boundary itself is accepted", Dashboard.parse("x".repeat(Dashboard.MAX_SAVED_LENGTH)).isEmpty());
+    }
+    @Test public void fullLayoutFromAnOlderVersionOrWithStrayCommasStillParses() {
+        List<String> ids = allCardIds();
+        // A full layout saved before some cards were retired, plus a trailing comma and spaces.
+        String saved = String.join(" , ", ids) + ",retired-card-one,retired-card-two,";
+        assertEquals(ids, Dashboard.parse(saved));
+    }
+    @Test public void customLayoutAndEmptyLayoutRemainSavedChoices() {
+        assertEquals(List.of("clocks", "tokens", "openai"), Dashboard.parse("clocks,tokens,openai"));
+        assertEquals(List.of(), Dashboard.parse(""));
+    }
+    private static List<String> allCardIds() {
+        List<String> ids = new ArrayList<>();
+        for (Dashboard.Card card : Dashboard.ALL) ids.add(card.id);
+        return ids;
+    }
     @Test public void toggleAddsAtTheEndOrRemoves() {
         assertEquals(List.of("services", "market"), Dashboard.toggle(List.of("services"), "market"));
         assertEquals(List.of("market"), Dashboard.toggle(List.of("services", "market"), "services"));
