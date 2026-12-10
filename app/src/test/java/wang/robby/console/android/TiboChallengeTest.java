@@ -68,4 +68,25 @@ public final class TiboChallengeTest {
         JSONObject p = payload().put("lastSuccessAt", "2026-10-18T04:00:00Z");
         assertFalse(new TiboChallenge.Model(p).current(NOW));
     }
+    @Test public void currentAllowsOnlyOneMinuteOfFutureClockSkew() throws Exception {
+        for (long offset : new long[] {0, 1, 59_999, 60_000}) {
+            JSONObject p = payload().put("lastSuccessAt", Instant.ofEpochMilli(NOW + offset).toString());
+            assertTrue("Accepted clock skew in milliseconds: " + offset, new TiboChallenge.Model(p).current(NOW));
+        }
+        for (long offset : new long[] {60_001, 3_600_000}) {
+            JSONObject p = payload().put("lastSuccessAt", Instant.ofEpochMilli(NOW + offset).toString());
+            assertFalse("Future success must not look current: " + offset, new TiboChallenge.Model(p).current(NOW));
+        }
+    }
+    @Test public void currentKeepsTheExistingAgeAndConnectionBoundaries() throws Exception {
+        long maxAge = 3L * 300 * 1000 + 60_000;
+        JSONObject p = payload().put("lastSuccessAt", Instant.ofEpochMilli(NOW - maxAge).toString());
+        assertTrue(new TiboChallenge.Model(p).current(NOW));
+        p.put("lastSuccessAt", Instant.ofEpochMilli(NOW - maxAge - 1).toString());
+        assertFalse(new TiboChallenge.Model(p).current(NOW));
+        p.put("lastSuccessAt", Instant.ofEpochMilli(NOW).toString()).put("status", "disconnected");
+        assertFalse(new TiboChallenge.Model(p).current(NOW));
+        p.put("status", "connected").put("lastSuccessAt", JSONObject.NULL);
+        assertFalse(new TiboChallenge.Model(p).current(NOW));
+    }
 }

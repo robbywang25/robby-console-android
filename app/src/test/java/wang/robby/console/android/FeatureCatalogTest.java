@@ -67,4 +67,49 @@ public final class FeatureCatalogTest {
         assertFalse(ids("").contains("overview"));
         for (String section : FeatureCatalog.SECTIONS) assertTrue(FeatureCatalog.all().stream().anyMatch(f -> f.group.equals(section)));
     }
+    @SuppressWarnings("unchecked")
+    private static java.util.Map<String, String> aliases() throws Exception {
+        java.lang.reflect.Field field = FeatureCatalog.class.getDeclaredField("ALIASES");
+        field.setAccessible(true);
+        return (java.util.Map<String, String>) field.get(null);
+    }
+    private static String legacyText(FeatureCatalog.Feature f, java.util.Map<String, String> aliases) {
+        return FeatureCatalog.normalize(String.join(" ", f.id, f.title, f.subtitle, f.group, aliases.getOrDefault(f.id, "")));
+    }
+    @Test public void searchPrecomputesAnImmutableIndexForTheWholeCatalog() throws Exception {
+        // Search results alone cannot detect a return to normalizing every feature on every keystroke.
+        java.lang.reflect.Field field = FeatureCatalog.class.getDeclaredField("SEARCH_INDEX");
+        assertTrue(java.lang.reflect.Modifier.isStatic(field.getModifiers()));
+        assertTrue(java.lang.reflect.Modifier.isFinal(field.getModifiers()));
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        java.util.Map<FeatureCatalog.Feature, String> index = (java.util.Map<FeatureCatalog.Feature, String>) field.get(null);
+        assertEquals(FeatureCatalog.all().size(), index.size());
+        java.util.Map<String, String> aliases = aliases();
+        for (FeatureCatalog.Feature f : FeatureCatalog.all()) assertEquals(f.id, legacyText(f, aliases), index.get(f));
+        ids("ＣＯＤＥＸ"); ids("微信 审计"); ids(null);
+        assertSame("Queries reuse the initialized index", index, field.get(null));
+        try { index.clear(); fail("Search metadata must be immutable"); }
+        catch (UnsupportedOperationException expected) { /* The catalog owns the index. */ }
+    }
+    @Test public void indexedSearchPreservesLegacyResultsAndCatalogOrder() throws Exception {
+        java.util.Map<String, String> aliases = aliases();
+        Set<String> queries = new HashSet<>(java.util.Arrays.asList(null, "", "  ", "ＣＯＤＥＸ", "códex", "微信 审计", "smart home", "不存在xyz"));
+        for (FeatureCatalog.Feature f : FeatureCatalog.all()) {
+            queries.add(f.id); queries.add(f.title); queries.add(f.subtitle); queries.add(f.group);
+            queries.addAll(java.util.Arrays.asList(aliases.getOrDefault(f.id, "").split("\\s+")));
+        }
+        for (String query : queries) {
+            String[] terms = FeatureCatalog.normalize(query == null ? "" : query).trim().split("\\s+");
+            java.util.List<String> expected = new java.util.ArrayList<>();
+            for (FeatureCatalog.Feature f : FeatureCatalog.all()) {
+                if (f.id.equals("overview")) continue;
+                String text = legacyText(f, aliases);
+                boolean matches = true;
+                for (String term : terms) if (!term.isEmpty() && !text.contains(term)) { matches = false; break; }
+                if (matches) expected.add(f.id);
+            }
+            assertEquals("Query: " + query, expected, ids(query));
+        }
+    }
 }

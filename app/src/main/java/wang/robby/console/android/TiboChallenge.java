@@ -87,8 +87,8 @@ final class TiboChallenge {
         }
         /** 自动同步正常 only while both the post monitor and the daily summaries are current. */
         boolean syncing() { return "connected".equals(status) && (summaryStatus == null || "connected".equals(summaryStatus)); }
-        /** A connected result older than three monitor intervals is not current, whatever it says. */
-        boolean current(long now) { return "connected".equals(status) && lastSuccess > 0 && now - lastSuccess <= 3L * interval * 1000L + 60_000L; }
+        /** A connected result must be recent and no more than one minute ahead of the device clock. */
+        boolean current(long now) { return "connected".equals(status) && lastSuccess > 0 && lastSuccess - now <= 60_000L && now - lastSuccess <= 3L * interval * 1000L + 60_000L; }
     }
 
     static String kindLabel(String kind) { return KIND.getOrDefault(kind, "官方动态"); }
