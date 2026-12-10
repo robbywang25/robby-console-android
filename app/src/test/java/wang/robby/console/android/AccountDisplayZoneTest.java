@@ -6,6 +6,69 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 public final class AccountDisplayZoneTest {
+    @Test public void backgroundingOnAnotherTabInvalidatesFreshnessAndOldRepliesWithoutClearingChoice() {
+        AccountDisplayZone state = new AccountDisplayZone();
+        long epoch = state.session();
+        state.accept(epoch, state.mark(), "Asia/Singapore", 100);
+        assertEquals(0, state.begin(101, false));
+        long oldHint = state.mark(), oldRead = state.begin(102, true);
+        state.invalidate(); // MainActivity.onStop, regardless of selected page.
+        assertEquals(epoch, state.session());
+        assertEquals(ZoneId.of("Asia/Singapore"), state.zone());
+        assertFalse(state.finish(epoch, oldRead, "UTC", 103));
+        assertFalse(state.accept(epoch, oldHint, "UTC", 104));
+        long nextPage = state.begin(2000, false); // Resume on overview, then open clipboard/engineering.
+        assertTrue(nextPage > oldRead);
+        assertTrue(state.finish(epoch, nextPage, "America/Los_Angeles", 2001));
+        assertEquals(ZoneId.of("America/Los_Angeles"), state.zone());
+    }
+    @Test public void forcedRefreshRejectsOlderAccountHintButKeepsNewerSuccessfulHint() {
+        AccountDisplayZone state = new AccountDisplayZone();
+        long epoch = state.session(), oldHint = state.mark(), refresh = state.begin(100, true);
+        assertFalse(state.accept(epoch, oldHint, "UTC", 101));
+        long newHint = state.mark();
+        assertTrue(state.accept(epoch, newHint, "Asia/Tokyo", 102));
+        assertFalse(state.finish(epoch, refresh, "UTC", 103));
+        assertEquals(ZoneId.of("Asia/Tokyo"), state.zone());
+        assertEquals(0, state.begin(104, false));
+    }
+    @Test public void successfulResponseStartsFreshnessAtCompletionAndExpiresAtOneMinute() {
+        AccountDisplayZone state = new AccountDisplayZone();
+        long epoch = state.session(), read = state.begin(100, false);
+        assertEquals(0, state.begin(60_200, false));
+        assertTrue(state.finish(epoch, read, "Asia/Tokyo", 60_300));
+        assertEquals(0, state.begin(120_299, false));
+        assertTrue(state.begin(120_300, false) > read);
+    }
+    @Test public void forcedRefreshSupersedesPendingReadAndRejectsItsLateReply() {
+        AccountDisplayZone state = new AccountDisplayZone();
+        long epoch = state.session(), old = state.begin(100, false);
+        long refresh = state.begin(101, true);
+        assertTrue("a forced refresh must start even with an older read in flight", refresh > old);
+        assertFalse(state.finish(epoch, old, "UTC", 102));
+        assertEquals(ZoneId.systemDefault(), state.zone());
+        assertTrue(state.finish(epoch, refresh, "Asia/Tokyo", 103));
+        assertFalse(state.finish(epoch, old, "UTC", 104));
+        assertEquals(ZoneId.of("Asia/Tokyo"), state.zone());
+        assertEquals(0, state.begin(105, false));
+    }
+    @Test public void failedColdReadCanRetryImmediatelyWhenAnotherPageOpens() {
+        AccountDisplayZone state = new AccountDisplayZone();
+        long epoch = state.session(), cold = state.begin(100, false);
+        assertFalse(state.finish(epoch, cold, null, 101));
+        long retry = state.begin(2100, false);
+        assertTrue("a failed read must not consume the success freshness window", retry > cold);
+        assertTrue(state.finish(epoch, retry, "Asia/Tokyo", 2101));
+    }
+    @Test public void failedForcedRefreshRetainsChoiceButAllowsAnOrdinaryRetry() {
+        AccountDisplayZone state = new AccountDisplayZone();
+        long epoch = state.session();
+        assertTrue(state.accept(epoch, state.mark(), "Asia/Tokyo", 100));
+        long refresh = state.begin(101, true);
+        assertFalse(state.finish(epoch, refresh, null, 102));
+        assertEquals(ZoneId.of("Asia/Tokyo"), state.zone());
+        assertTrue(state.begin(103, false) > refresh);
+    }
     @Test public void warmAccountSkipsReadAndColdReadCoalesces() throws Exception {
         AccountDisplayZone state = new AccountDisplayZone();
         assertEquals(AccountCenter.DISPLAY_ZONE,MobileApi.checkedPath(AccountCenter.DISPLAY_ZONE));

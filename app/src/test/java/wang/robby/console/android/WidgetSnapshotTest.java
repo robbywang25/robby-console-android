@@ -41,6 +41,39 @@ public final class WidgetSnapshotTest {
         String line = WidgetSnapshot.tokenLine(rows.getJSONObject(0), BEIJING, NOW);
         assertTrue(line, line.startsWith("Codex · codex-1  15%") && line.endsWith(" 重置"));
     }
+    @Test public void pausedTokensKeepHistoricalPercentWithoutCurrentColorOrReset() throws Exception {
+        JSONObject a = account("paused", "codex", 10, NOW + H)
+            .put("collection", new JSONObject().put("enabled", false));
+        JSONObject row = WidgetSnapshot.tokens(new JSONObject().put("accounts", new JSONArray().put(a)), Set.of())
+            .getJSONArray("rows").getJSONObject(0);
+        assertEquals("10%", WidgetSnapshot.value(row));
+        assertFalse("GodWidgets uses fresh to mute both percentage and progress bar", WidgetSnapshot.fresh(row));
+        assertEquals("已关闭采集", row.getString("state"));
+        assertEquals(0, row.getLong("resetAt"));
+        assertEquals("", WidgetSnapshot.resetNote(row, BEIJING, NOW));
+        assertEquals("Codex · paused  上次 10%", WidgetSnapshot.tokenLine(row, BEIJING, NOW));
+    }
+    @Test public void pausedTokensWithoutWindowsShowPausedRegardlessOfOriginalStatus() throws Exception {
+        for (String status : List.of("connected", "stale", "needs_auth")) {
+            JSONObject a = account("paused", "codex", 10, NOW + H).put("status", status)
+                .put("collection", new JSONObject().put("enabled", false)).put("windows", new JSONArray());
+            JSONObject row = WidgetSnapshot.tokens(new JSONObject().put("accounts", new JSONArray().put(a)), Set.of())
+                .getJSONArray("rows").getJSONObject(0);
+            assertEquals(status, "已关闭采集", WidgetSnapshot.value(row));
+            assertFalse(status, WidgetSnapshot.fresh(row));
+            assertEquals("Codex · paused  已关闭采集", WidgetSnapshot.tokenLine(row, BEIJING, NOW));
+        }
+    }
+    @Test public void onlyLiteralFalsePausesWidgetCollection() throws Exception {
+        for (Object enabled : new Object[]{true, "false", 0, JSONObject.NULL}) {
+            JSONObject a = account("active", "codex", 10, NOW + H)
+                .put("collection", new JSONObject().put("enabled", enabled));
+            JSONObject row = WidgetSnapshot.tokens(new JSONObject().put("accounts", new JSONArray().put(a)), Set.of())
+                .getJSONArray("rows").getJSONObject(0);
+            assertTrue(WidgetSnapshot.fresh(row));
+            assertEquals("13:00 重置", WidgetSnapshot.resetNote(row, BEIJING, NOW));
+        }
+    }
     @Test public void twoColumnWidgetKeepsSupplierPairsAdjacentAfterASingleAccount() throws Exception {
         JSONArray rows = new JSONArray();
         for (String kind : List.of("OpenAI", "OpenAI", "Claude", "Claude", "Grok", "Grok", "Cursor", "TodayAI", "TodayAI", "Gemini", "Gemini"))

@@ -25,9 +25,13 @@ final class AccountDisplayZone {
     ZoneId zone() { return "browser".equals(choice) ? ZoneId.systemDefault() : ZoneId.of(choice); }
     long session() { return session; }
     long mark() { return ++sequence; }
+    /** Returning from another app must recheck even if the next dated page is opened within a minute. */
+    void invalidate() { checkedAt = -1; pending = 0; accepted = mark(); }
     long begin(long now, boolean force) {
-        if (pending != 0 || (!force && checkedAt >= 0 && now - checkedAt < FRESH_MS)) return 0;
-        checkedAt = now; pending = mark(); return pending;
+        if (!force && (pending != 0 || (checkedAt >= 0 && now - checkedAt < FRESH_MS))) return 0;
+        // Only a successful answer earns freshness. A forced read supersedes in-flight reads and status hints.
+        if (force) checkedAt = -1;
+        pending = mark(); accepted = pending; return pending;
     }
     boolean accept(long epoch, long order, String value, long now) {
         if (epoch != session || !ALLOWED.contains(value) || order < accepted) return false;
