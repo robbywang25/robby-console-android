@@ -18,6 +18,7 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.function.LongFunction;
 
 /** 重置日历 and 28 天挑战, the two tabs of tokens.robby.wang beside 账号额度, plus the Tibo 重置提醒 switch. */
@@ -315,8 +316,14 @@ final class TokensPages {
         if (v.isAttachedToWindow()) v.post(step[0]);
     }
     /** Opens one of Tibo's verified post URLs; anything else is ignored. */
-    static void open(Context ctx, String url) {
-        String safe = TiboChallenge.official(url); if (safe == null) return;
-        try { ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(safe))); } catch (RuntimeException ignored) { }
+    static boolean open(Context ctx, String url) {
+        return open(url, safe -> ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(safe))),
+            message -> android.widget.Toast.makeText(ctx, message, android.widget.Toast.LENGTH_SHORT).show());
+    }
+    interface LinkLauncher { void launch(String url); }
+    static boolean open(String url, LinkLauncher launcher, Consumer<String> feedback) {
+        String safe = TiboChallenge.official(url); if (safe == null) return false;
+        try { launcher.launch(safe); return true; }
+        catch (RuntimeException failed) { feedback.accept("无法打开链接，请稍后重试"); return false; }
     }
 }
