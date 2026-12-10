@@ -18,10 +18,13 @@ public final class RequestedFeatureActivityTest {
     private RequestedFeature route;
 
     private static final class BrowserActivity extends MainActivity {
-        int resultLaunches, requestCode, opens;
+        int resultLaunches, requestCode, opens, profileSyncs;
         boolean authenticated;
         String opened;
         @Override boolean loggedIn() { return authenticated; }
+        // Android JVM stubs have no application context or Keystore. Isolate account I/O in both
+        // variants; Release must still exercise the real auth callback and destination consumer.
+        @Override void syncAuthProfile() { profileSyncs++; }
         @Override void build() { }
         @Override void openRequestedFeature(String id) {
             if (id != null) { opened = id; opens++; }
@@ -59,15 +62,18 @@ public final class RequestedFeatureActivityTest {
         activity.authenticated = true; activity.onAuthChanged();
         assertEquals("tokens", activity.opened); assertTrue(saved.disk.isEmpty());
         activity.onAuthChanged(); assertEquals(1, activity.opens);
+        assertEquals(3, activity.profileSyncs);
     }
 
     @Test public void backgroundAuthChangedLeavesTargetForTheResumeConsumer() throws Exception {
         route.request("tokens", false); activity.authenticated = true;
         activity.onAuthChanged(); assertNull(activity.opened); assertFalse(saved.disk.isEmpty());
+        assertEquals(0, activity.profileSyncs);
         // This is the same consumer onResume calls, independent of a later coordinator notification.
         set("resumed", true); activity.consumeRequestedFeature();
         assertEquals("tokens", activity.opened); assertTrue(saved.disk.isEmpty());
         activity.onAuthChanged(); assertEquals(1, activity.opens);
+        assertEquals(1, activity.profileSyncs);
     }
 
     @Test public void expiryIsCheckedAgainWhenResumingAfterBackgroundCompletion() throws Exception {

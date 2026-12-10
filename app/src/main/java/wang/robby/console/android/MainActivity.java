@@ -248,7 +248,9 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
     @Override protected void onPause(){resumed=false;PreferenceSyncHub.stopPolling();ticker.removeCallbacks(pageTick);ticker.removeCallbacks(boardTick);
         // A translucent page on top (a permission prompt) pauses God but leaves it visible: the system timeout applies again.
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);wake();if(coordinator!=null)coordinator.detach(this);super.onPause();}
-    @Override public void onAuthChanged(){syncEventTimeSession();avatarCheckedAt=0;if(!resumed||isDestroyed())return;if(!PreviewMode.isBuild())PreferenceSyncHub.foreground(this);if(loggedIn())syncAvatar(false);++generation;snapshots.clear();if(!loggedIn()){navigation.clear();selectedId=null;project=null;ledgerCursor=null;ledgerPages.clear();viewportReady=false;}build();consumeRequestedFeature();}
+    @Override public void onAuthChanged(){syncEventTimeSession();avatarCheckedAt=0;if(!resumed||isDestroyed())return;syncAuthProfile();++generation;snapshots.clear();if(!loggedIn()){navigation.clear();selectedId=null;project=null;ledgerCursor=null;ledgerPages.clear();viewportReady=false;}build();consumeRequestedFeature();}
+    /** Account side effects are separate from the auth/navigation lifecycle, like build() and openRequestedFeature(). */
+    void syncAuthProfile(){if(!PreviewMode.isBuild())PreferenceSyncHub.foreground(this);if(loggedIn())syncAvatar(false);}
     /** A pulled account document changed settings under this page: repaint from the preference files. */
     void onPreferencesApplied(){if(isDestroyed()||!resumed)return;theme=new ConsoleTheme(this);INK=theme.ink;MUTED=theme.muted;ACCENT=theme.accent;BG=theme.canvas;applyStatusBar();build();askSyncedNotify();}
     /** A reminder switched on from another phone arrives without this phone's notification permission: ask for it here. */
