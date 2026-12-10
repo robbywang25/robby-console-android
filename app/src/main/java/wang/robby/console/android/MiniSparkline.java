@@ -11,11 +11,13 @@ import android.view.View;
 @SuppressLint("ViewConstructor") // Constructed with a projected series, never inflated from XML.
 final class MiniSparkline extends View {
     private final double[] values;
+    private final MiniSparklineRange range;
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG), base = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
 
     MiniSparkline(Context context, double[] values, int color, int faint, String description) {
         super(context); this.values = values.clone();
+        range = new MiniSparklineRange(this.values);
         line.setColor(color); line.setStyle(Paint.Style.STROKE); line.setStrokeWidth(getResources().getDisplayMetrics().density * 2);
         line.setStrokeCap(Paint.Cap.ROUND); line.setStrokeJoin(Paint.Join.ROUND);
         base.setColor(faint); base.setStrokeWidth(getResources().getDisplayMetrics().density);
@@ -25,14 +27,7 @@ final class MiniSparkline extends View {
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (values.length < 2) return;
-        double min = 0, max = 0;
-        for (double value : values) if (Double.isFinite(value)) { min = Math.min(min, value); max = Math.max(max, value); }
-        // Leave space for the stroke, including a true flat series at its zero baseline.
-        double scale = Math.max(1, Math.max(Math.abs(min), Math.abs(max)));
-        min /= scale; max /= scale;
-        double span = max - min;
-        double pad = Math.max(span * .08, .1);
-        min -= pad; max += pad;
+        double min = range.min, max = range.max, scale = range.scale;
         float inset = line.getStrokeWidth(), left = getPaddingLeft() + inset, top = getPaddingTop() + inset;
         float width = getWidth() - getPaddingRight() - inset - left, height = getHeight() - getPaddingBottom() - inset - top;
         if (width <= 0 || height <= 0) return;
