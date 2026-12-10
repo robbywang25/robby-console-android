@@ -5,6 +5,8 @@ import org.json.JSONObject;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.text.NumberFormat;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -77,7 +79,12 @@ final class DeepSeekModels {
         if (!(v instanceof Number) || !Double.isFinite(((Number) v).doubleValue())) return UNKNOWN;
         return "$" + new DecimalFormat("0.00####", DecimalFormatSymbols.getInstance(Locale.ROOT)).format(((Number) v).doubleValue());
     }
-    static String day(Object v) { String s = plain(v); return s.length() >= 10 && s.matches("\\d{4}-\\d{2}-\\d{2}.*") ? s.substring(0, 10) : UNKNOWN; }
+    static String day(Object v) {
+        String s = plain(v);
+        if (s.length() < 10 || !s.matches("\\d{4}-\\d{2}-\\d{2}.*")) return UNKNOWN;
+        try { return LocalDate.parse(s.substring(0, 10)).toString(); }
+        catch (DateTimeParseException invalid) { return UNKNOWN; }
+    }
     static String source(Object v) {
         String s = plain(v); if (s.equals(PRICING_PAGE)) return "DeepSeek 官方定价页";
         try { java.net.URI u = new java.net.URI(s); return u.getHost() == null ? UNKNOWN : u.getHost() + (u.getPath() == null ? "" : u.getPath()); }
