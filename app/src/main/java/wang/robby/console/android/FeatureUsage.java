@@ -12,16 +12,19 @@ final class FeatureUsage {
     private FeatureUsage() {}
     static final double HALF_LIFE_MS = 7 * 86_400_000d;
     static final int KEEP = 40;
+    /** Normal 40-entry saves fit well below this; reject oversized preferences before splitting. */
+    private static final int MAX_SAVED_CHARS = 8 * 1024;
     /** What 常用 shows before anything has been opened, and fills the gaps with. */
     static final List<String> DEFAULT = List.of("travel-ledger", "clipboard", "openai", "domains");
 
     static final class Entry { final double score; final long last; Entry(double score, long last) { this.score = score; this.last = last; } }
 
     static Map<String, Entry> parse(String saved) {
-        Map<String, Entry> out = new LinkedHashMap<>(); if (saved == null) return out;
+        Map<String, Entry> out = new LinkedHashMap<>(); if (saved == null || saved.length() > MAX_SAVED_CHARS) return out;
         for (String line : saved.split("\n")) {
             String[] p = line.split("\\|"); if (p.length != 3 || !p[0].matches("[a-z0-9-]{1,40}")) continue;
             try { double score = Double.parseDouble(p[1]); long last = Long.parseLong(p[2]); if (score > 0 && score < 1e6 && last > 0) out.put(p[0], new Entry(score, last)); } catch (NumberFormatException ignored) { }
+            if (out.size() == KEEP) break;
         }
         return out;
     }

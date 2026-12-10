@@ -31,6 +31,45 @@ public final class FeatureUsageTest {
         assertTrue(FeatureUsage.parse("bad|x|y\nUPPER|1|2\nok|1.5|" + NOW).containsKey("ok"));
         assertEquals(1, FeatureUsage.parse("bad|x|y\nUPPER|1|2\nok|1.5|" + NOW).size());
     }
+    @Test public void parseKeepsOnlyTheFirstFortyValidUniqueRecords() {
+        StringBuilder saved = new StringBuilder("bad|x|y\nUPPER|1|2\n");
+        saved.append("f0|1|").append(NOW).append('\n');
+        saved.append("f0|2|").append(NOW + 1).append('\n');
+        for (int i = 1; i < FeatureUsage.KEEP + 20; i++) saved.append('f').append(i).append("|1|").append(NOW + i).append('\n');
+
+        Map<String, FeatureUsage.Entry> parsed = FeatureUsage.parse(saved.toString());
+        assertEquals(FeatureUsage.KEEP, parsed.size());
+        for (int i = 0; i < FeatureUsage.KEEP; i++) assertTrue(parsed.containsKey("f" + i));
+        assertEquals(2, parsed.get("f0").score, 0);
+        assertEquals(NOW + 1, parsed.get("f0").last);
+        assertFalse(parsed.containsKey("f40"));
+    }
+    @Test public void parseRejectsOversizedRepeatedRecordsBeforeSplitting() {
+        String row = "tokens|1|" + NOW + "\n";
+        assertTrue(FeatureUsage.parse(row.repeat(10_000)).isEmpty());
+    }
+    @Test public void parseRejectsAnOversizedSingleLineEvenWithValidHistory() {
+        assertTrue(FeatureUsage.parse("tokens|1|" + NOW + "\n" + "x".repeat(100_000)).isEmpty());
+    }
+    @Test public void parseAcceptsTheInputLimitAndRejectsOneCharacterMore() {
+        String row = "tokens|1|" + NOW + "\n";
+        String atLimit = row + "\n".repeat(8 * 1024 - row.length());
+        assertTrue(FeatureUsage.parse(atLimit).containsKey("tokens"));
+        assertTrue(FeatureUsage.parse(atLimit + "\n").isEmpty());
+    }
+    @Test public void fortyFullWidthRecordsRoundTripWithoutLosingValuesOrOrder() {
+        Map<String, FeatureUsage.Entry> usage = new LinkedHashMap<>();
+        for (int i = 0; i < FeatureUsage.KEEP; i++) {
+            String id = "f".repeat(38) + String.format(Locale.ROOT, "%02d", i);
+            usage.put(id, new FeatureUsage.Entry(999_999.9999 - i, Long.MAX_VALUE - i));
+        }
+        Map<String, FeatureUsage.Entry> parsed = FeatureUsage.parse(FeatureUsage.serialize(usage));
+        assertEquals(new ArrayList<>(usage.keySet()), new ArrayList<>(parsed.keySet()));
+        for (String id : usage.keySet()) {
+            assertEquals(usage.get(id).score, parsed.get(id).score, 0.00001);
+            assertEquals(usage.get(id).last, parsed.get(id).last);
+        }
+    }
     @Test public void recentPutsTheLastOpenedFirstAndKeepsTheRestInOrder() {
         Map<String, FeatureUsage.Entry> m = new LinkedHashMap<>();
         m = open(m, "okx", NOW - 30 * DAY, 20);   // often, but long ago
