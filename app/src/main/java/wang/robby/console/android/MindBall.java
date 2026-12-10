@@ -30,8 +30,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -543,6 +545,12 @@ final class MindBall {
             String title = cap(it.optString("title"), 80); if (title.isEmpty()) continue;
             String time = it.optString("time").trim(); if (!time.matches("([01]\\d|2[0-3]):[0-5]\\d")) time = time.matches("\\d:[0-5]\\d") ? "0" + time : "";
             String due = it.optString("due").trim(); if (!due.matches("\\d{4}-\\d{2}-\\d{2}( ([01]\\d|2[0-3]):[0-5]\\d)?")) due = "";
+            if (!due.isEmpty()) {
+                try {
+                    if (due.length() == 10) LocalDate.parse(due);
+                    else LocalDateTime.parse(due.replace(' ', 'T'));
+                } catch (DateTimeParseException e) { due = ""; }
+            }
             kept.add(new JSONObject().put("time", time).put("kind", "todo".equals(it.optString("kind")) ? "todo" : "event").put("title", title).put("detail", cap(it.optString("detail"), 400)).put("due", due));
         }
         kept.sort(Comparator.comparing((JSONObject o) -> o.optString("time").isEmpty() ? "99:99" : o.optString("time")));
