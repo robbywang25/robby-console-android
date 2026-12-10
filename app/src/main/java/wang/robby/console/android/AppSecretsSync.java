@@ -58,7 +58,8 @@ final class AppSecretsSync {
 
     /**
      * What to do with the server's copy. An unsent local change is uploaded; a document the server never had (or can no
-     * longer read) is filled from this phone; a server copy this phone has not applied yet replaces the local one. A
+     * longer read) is filled from this phone; an incompatible document stops the sync before this decision. A server
+     * copy this phone has not applied yet replaces the local one. A
      * document no phone has saved a lamp into yet takes the lamp set up here: sent as it is, or after applying the
      * account's newer keys first ({@link Step#MERGE}), so a lamp set up before syncing existed reaches the account too.
      */
@@ -161,6 +162,9 @@ final class AppSecretsSync {
             }
             state(p, "已同步到账号");
             if (!lightSynced) p.edit().putString(LIGHT_STATE, "仅本机：服务器还没有开通灯的同步").apply();
+        } catch (IncompatibleDocument e) {
+            Log.w(MindBall.TAG, "sync_shape");
+            state(p, e.getMessage());
         } catch (MobileApi.ApiError e) {
             Log.w(MindBall.TAG, "sync_refused " + e.status);
             state(p, pending(c) ? "待同步：" + reason(e.status) : "同步失败：" + reason(e.status));
@@ -171,15 +175,32 @@ final class AppSecretsSync {
     }
     /** Whether the last {@link #once} could carry the lamp; false while the gateway is older than version 2. */
     private static volatile boolean lightSynced = true;
+    static final class IncompatibleDocument extends JSONException {
+        IncompatibleDocument() { super("同步暂停：账号密钥格式暂不兼容，本机值已保留，兼容后请重试同步"); }
+    }
+    interface Requests {
+        JSONObject get(String path) throws Exception;
+        JSONObject post(String path, JSONObject body) throws Exception;
+    }
     /** One read, then the upload, apply or both that it calls for. */
     private static void once(Context c, SharedPreferences p, MobileApi api) throws Exception {
+        once(c, p, new Requests() {
+            @Override public JSONObject get(String path) throws Exception { return api.get(path); }
+            @Override public JSONObject post(String path, JSONObject body) throws Exception { return api.post(path, body); }
+        });
+    }
+    static void once(Context c, SharedPreferences p, Requests api) throws Exception {
         String path = V2; JSONObject remote;
         try { remote = api.get(V2); }
         catch (MobileApi.ApiError e) { if (e.status != 404) throw e; path = AccountCenter.APP_SECRETS; remote = api.get(path); }
         boolean v2 = path.equals(V2); lightSynced = v2;
         JSONObject secrets = null;
-        // A copy this phone cannot accept is treated like one the server cannot read: this phone's copy replaces it.
-        if (!remote.isNull("secrets")) try { secrets = checked(remote.getJSONObject("secrets")); } catch (JSONException e) { Log.w(MindBall.TAG, "sync_shape"); }
+        // Only an explicit null means no readable account copy. Never replace a document this client cannot understand.
+        if (!remote.has("secrets")) throw new IncompatibleDocument();
+        if (!remote.isNull("secrets")) {
+            try { secrets = checked(remote.getJSONObject("secrets")); }
+            catch (JSONException e) { throw new IncompatibleDocument(); }
+        }
         boolean remoteHas = secrets != null;
         Object remoteLight = secrets != null && secrets.has(LIGHT) ? secrets.get(LIGHT) : null;
         JSONObject local = local(c, v2, remoteLight);

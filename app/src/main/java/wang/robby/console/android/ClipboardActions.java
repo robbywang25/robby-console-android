@@ -27,10 +27,59 @@ import org.json.JSONObject;
 final class ClipboardActions {
     private ClipboardActions() {}
 
-    interface Host {
-        void clipboardCreate(String content, int ttlDays, Runnable onDone, Consumer<String> onError);
+    interface CreateSender {
+        void clipboardCreate(String content, int ttlDays, String idempotencyKey, Runnable onDone, Consumer<String> onError);
+    }
+
+    interface Host extends CreateSender {
         void clipboardToggleVisibility(JSONObject itemMeta, boolean makePublic, Runnable onDone, Consumer<String> onError);
         void clipboardTrash(JSONObject itemMeta, Runnable onDone, Consumer<String> onError);
+    }
+
+    /** One dialog's in-memory create attempt and completion callbacks. */
+    static final class CreateDraft {
+        private final CreateSender sender;
+        private final Runnable created;
+        private final Consumer<String> failed;
+        private final Consumer<Boolean> busy;
+        private boolean pending;
+        private String contentHash;
+        private int ttlDays;
+        private String idempotencyKey;
+
+        CreateDraft(CreateSender sender, Runnable created, Consumer<String> failed, Consumer<Boolean> busy) {
+            this.sender = sender;
+            this.created = created;
+            this.failed = failed;
+            this.busy = busy;
+        }
+
+        void submit(String content, int ttlDays) {
+            if (pending) return;
+            try {
+                createBody(content, ttlDays);
+            } catch (IllegalArgumentException e) {
+                failed.accept(e.getMessage());
+                return;
+            }
+            String hash = sha256Hex(content);
+            if (!hash.equals(contentHash) || ttlDays != this.ttlDays) {
+                contentHash = hash;
+                this.ttlDays = ttlDays;
+                idempotencyKey = MobileApi.newIdempotencyKey();
+            }
+            pending = true;
+            busy.accept(true);
+            sender.clipboardCreate(content, ttlDays, idempotencyKey, () -> {
+                pending = false;
+                busy.accept(false);
+                created.run();
+            }, message -> {
+                pending = false;
+                busy.accept(false);
+                failed.accept(message);
+            });
+        }
     }
 
     static String sha256Hex(String content) {
@@ -242,6 +291,16 @@ final class ClipboardActions {
             .create();
         dlg.show();
         theme.dialog(dlg);
+        CreateDraft draft = new CreateDraft(host, dlg::dismiss,
+            msg -> showAlert(ctx, theme, "创建未完成", msg), pending -> {
+                input.setEnabled(!pending);
+                d7.setEnabled(!pending);
+                d30.setEnabled(!pending);
+                dlg.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!pending);
+                dlg.getButton(AlertDialog.BUTTON_POSITIVE).setText(pending ? "创建中…" : "创建");
+                dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(!pending);
+                dlg.setCancelable(!pending);
+            });
         dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String text = input.getText().toString();
             if (text.trim().isEmpty()) {
@@ -249,8 +308,7 @@ final class ClipboardActions {
                 return;
             }
             int ttlDays = d30.isChecked() ? 30 : 7;
-            dlg.dismiss();
-            host.clipboardCreate(text, ttlDays, () -> { }, msg -> showAlert(ctx, theme, "创建未完成", msg));
+            draft.submit(text, ttlDays);
         });
     }
 
