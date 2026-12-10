@@ -543,7 +543,7 @@ public final class FeatureRenderer {
                 u.item(g, s(n, "label"), number(n, "price") + (n.has("currency") ? " " + s(n, "currency") : ""), meta); } }
         MarketHistoryProjection history = MarketHistoryProjection.from(p);
         LinearLayout trend = u.card("近 7 日走势");
-        if (history.series.isEmpty()) u.note(trend, history.status);
+        if (!history.status.isEmpty()) u.note(trend, history.status);
         for (MarketHistoryProjection.Series series : history.series) u.marketTrend(trend, series);
         for (JSONObject group : rows(p, "aiUpstream")) { LinearLayout c = u.card(s(group, "name")); for (JSONObject n : rows(group, "companies"))
             u.row(c, s(n, "name"), Boolean.TRUE.equals(n.opt("quoteAvailable")) ? number(n, "price") + " " + s(n, "currency") : "暂无报价"); }
@@ -1204,7 +1204,7 @@ public final class FeatureRenderer {
         }
         void marketTrend(LinearLayout c,MarketHistoryProjection.Series series){
             subhead(c,series.label);
-            TextView summary=text(series.description,12,false);summary.setTextColor(series.stale?theme.warning:theme.muted);c.addView(summary);
+            TextView summary=text(series.description,12,false);summary.setTextColor(series.warning?theme.warning:theme.muted);c.addView(summary);
             if(!series.drawable)return;
             MiniSparkline line=new MiniSparkline(context,series.values,theme.accent,theme.line,series.label+"，"+series.description);
             // The chart owns the spoken summary; the visible text is repeated only for sighted readers.

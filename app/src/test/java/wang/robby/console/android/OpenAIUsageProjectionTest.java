@@ -72,4 +72,44 @@ public final class OpenAIUsageProjectionTest {
         assertTrue(OpenAIUsageProjection.from(new JSONObject().put("projects", new JSONArray().put(row))
             .put("sourceStatus", new JSONObject().put("projects", false))).projects.isEmpty());
     }
+
+    @Test public void ranksAllValidProjectsBeforeLimitingToTwelve() throws Exception {
+        JSONArray rows = new JSONArray();
+        for (int i = 1; i <= 12; i++) rows.put(project("项目 " + i, 100, 0, 1));
+        rows.put(project("项目 13", 1_000_000, 0, 1));
+        OpenAIUsageProjection p = OpenAIUsageProjection.from(new JSONObject().put("projects", rows));
+        assertEquals(12, p.projects.size());
+        assertEquals("项目 13", p.projects.get(0).label);
+        for (int i = 1; i < 12; i++) assertEquals("项目 " + i, p.projects.get(i).label);
+    }
+
+    @Test public void discardedRowsDoNotConsumeTheProjectDisplayLimit() throws Exception {
+        JSONArray rows = new JSONArray().put(JSONObject.NULL).put("bad").put(project("private-id", 999, 0, 1));
+        for (int i = 0; i < 9; i++) rows.put(project("项目 1", 100, 0, 1));
+        rows.put(project("项目 2", 200, 0, 1));
+        OpenAIUsageProjection p = OpenAIUsageProjection.from(new JSONObject().put("projects", rows));
+        assertEquals(2, p.projects.size());
+        assertEquals("项目 2", p.projects.get(0).label);
+        assertEquals("项目 1", p.projects.get(1).label);
+    }
+
+    @Test public void unavailableObjectSourceHidesCachedProjects() throws Exception {
+        assertUnavailableSource(new JSONObject().put("available", false));
+    }
+
+    @Test public void unavailableStateSourceHidesCachedProjects() throws Exception {
+        assertUnavailableSource(new JSONObject().put("state", "unavailable"));
+    }
+
+    @Test public void availableObjectSourceStillRanksProjects() throws Exception {
+        JSONObject payload = new JSONObject().put("projects", new JSONArray().put(project("项目 1", 1, 2, 3)))
+                .put("sourceStatus", new JSONObject().put("projects", new JSONObject().put("available", true)));
+        assertEquals(1, OpenAIUsageProjection.from(payload).projects.size());
+    }
+
+    private static void assertUnavailableSource(JSONObject source) throws Exception {
+        JSONObject payload = new JSONObject().put("projects", new JSONArray().put(project("项目 1", 1, 2, 3)))
+                .put("sourceStatus", new JSONObject().put("projects", source));
+        assertTrue(OpenAIUsageProjection.from(payload).projects.isEmpty());
+    }
 }

@@ -21,10 +21,13 @@ final class OpenAIUsageProjection {
         List<Project> projects = new ArrayList<>();
         if (payload == null) return new OpenAIUsageProjection(projects);
         JSONObject sources = payload.optJSONObject("sourceStatus");
-        if (sources != null && Boolean.FALSE.equals(sources.opt("projects"))) return new OpenAIUsageProjection(projects);
+        Object source = sources == null ? null : sources.opt("projects");
+        if (Boolean.FALSE.equals(source) || source instanceof JSONObject
+                && (Boolean.FALSE.equals(((JSONObject) source).opt("available"))
+                || "unavailable".equals(((JSONObject) source).opt("state")))) return new OpenAIUsageProjection(projects);
         JSONArray groups = payload.optJSONArray("projects");
         Set<String> aliases = new HashSet<>();
-        for (int i = 0; groups != null && i < Math.min(groups.length(), 12); i++) {
+        for (int i = 0; groups != null && i < groups.length(); i++) {
             JSONObject group = groups.optJSONObject(i);
             if (group == null) continue;
             Object label = group.opt("label");
@@ -34,7 +37,7 @@ final class OpenAIUsageProjection {
         }
         // List.sort is stable: ties and missing totals retain the server order.
         projects.sort(Comparator.comparing((Project p) -> p.totalTokens, Comparator.nullsLast(Comparator.reverseOrder())));
-        return new OpenAIUsageProjection(projects);
+        return new OpenAIUsageProjection(projects.subList(0, Math.min(projects.size(), 12)));
     }
 
     static final class Project {

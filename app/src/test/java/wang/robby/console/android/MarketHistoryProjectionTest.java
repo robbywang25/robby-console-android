@@ -137,6 +137,98 @@ public final class MarketHistoryProjectionTest {
         assertEquals("近 7 日持平", s.description);
     }
 
+    @Test public void paddedStatusSymbolsUseTheSameNormalizationAsSeries() throws Exception {
+        JSONObject payload = payload(series(" AAA ", point(1, 100), point(2, 110)),
+                series("BBB", point(1, 100), point(2, 110)));
+        payload.getJSONObject("history").put("unavailableSymbols", new JSONArray().put(" AAA "))
+                .put("staleSymbols", new JSONArray().put(" BBB "));
+        MarketHistoryProjection p = MarketHistoryProjection.from(payload);
+        assertEquals(2, p.series.size());
+        assertFalse(p.series.get(0).drawable);
+        assertTrue(p.series.get(1).stale);
+        assertTrue(p.series.get(1).drawable);
+    }
+
+    @Test public void unavailableDescriptionStatesEachConditionOnlyOnce() throws Exception {
+        JSONObject payload = payload(series("AAA", point(1, 100), point(2, 110)));
+        payload.getJSONObject("history").put("unavailableSymbols", new JSONArray().put("AAA"));
+        assertEquals("近 7 日暂不可用", MarketHistoryProjection.from(payload).series.get(0).description);
+        payload.getJSONObject("history").put("staleSymbols", new JSONArray().put("AAA"));
+        assertEquals("近 7 日暂不可用 · 已过期", MarketHistoryProjection.from(payload).series.get(0).description);
+    }
+
+    @Test public void unavailableSourceWarnsWithoutInventingAStaleFlagOrDroppingCache() throws Exception {
+        JSONObject payload = payload(series("AAA", point(1, 100), point(2, 110)));
+        MarketHistoryProjection.Series fresh = MarketHistoryProjection.from(payload).series.get(0);
+        assertFalse(fresh.warning);
+        payload.getJSONObject("sourceStatus").getJSONObject("history").put("available", false);
+        MarketHistoryProjection.Series cached = MarketHistoryProjection.from(payload).series.get(0);
+        assertTrue(cached.warning);
+        assertFalse(cached.stale);
+        assertTrue(cached.drawable);
+        assertEquals("近 7 日上涨 10.0% · 暂不可用", cached.description);
+        assertArrayEquals(fresh.values, cached.values, 0);
+        payload.getJSONObject("history").put("unavailableSymbols", new JSONArray().put("AAA"));
+        assertTrue(MarketHistoryProjection.from(payload).series.get(0).warning);
+    }
+
+    @Test public void boundsEveryAssetInputAndTheCombinedViewCount() throws Exception {
+        String[] keys = {"series", "watchlist"};
+        for (String key : keys) {
+            JSONObject payload = payload();
+            JSONArray rows = new JSONArray();
+            for (int i = 0; i < 150; i++) rows.put(series("S" + i));
+            if (key.equals("watchlist")) payload.put(key, rows);
+            else payload.getJSONObject("history").put(key, rows);
+            MarketHistoryProjection p = MarketHistoryProjection.from(payload);
+            assertEquals(key, 100, p.series.size());
+            assertTrue(p.status.contains("部分未显示"));
+        }
+        JSONObject payload = payload();
+        JSONArray history = new JSONArray(), watchlist = new JSONArray();
+        for (int i = 0; i < 80; i++) { history.put(series("H" + i)); watchlist.put(series("W" + i)); }
+        payload.getJSONObject("history").put("series", history);
+        payload.put("watchlist", watchlist);
+        assertEquals(100, MarketHistoryProjection.from(payload).series.size());
+    }
+
+    @Test public void oversizedStatusListsCannotHideLateMarkersAndExposeOldCurves() throws Exception {
+        for (String key : new String[]{"staleSymbols", "unavailableSymbols"}) {
+            JSONObject payload = payload(series("AAA", point(1, 100), point(2, 110)));
+            JSONArray symbols = new JSONArray();
+            for (int i = 0; i < 100; i++) symbols.put("S" + i);
+            symbols.put(" AAA ");
+            payload.getJSONObject("history").put(key, symbols);
+            MarketHistoryProjection p = MarketHistoryProjection.from(payload);
+            assertTrue(p.series.isEmpty());
+            assertEquals("标的状态过多，暂不绘图", p.status);
+        }
+    }
+
+    @Test public void boundsPointProcessingAndMakesThePartialRangeExplicit() throws Exception {
+        JSONArray points = new JSONArray();
+        for (int i = 0; i < 500; i++) points.put(new JSONObject().put("timestamp",
+                java.time.Instant.parse("2026-12-01T00:00:00Z").plusSeconds(i).toString()).put("price", 100 + i));
+        JSONObject row = series("AAA").put("points", points);
+        MarketHistoryProjection.Series s = MarketHistoryProjection.from(payload(row)).series.get(0);
+        assertEquals(400, s.values.length);
+        assertTrue(s.drawable);
+        assertTrue(s.description.contains("仅显示前 400 个点位"));
+    }
+
+    @Test public void rejectsOversizedAndControlCharacterLabelsAndSymbols() throws Exception {
+        for (String bad : new String[]{"x".repeat(1201), "unsafe\u0001label"}) {
+            JSONObject payload = payload(series("AAA", point(1, 100), point(2, 110)).put("label", bad), series(bad));
+            payload.put("watchlist", new JSONArray().put(series(bad)));
+            payload.getJSONObject("history").put("staleSymbols", new JSONArray().put(bad))
+                    .put("unavailableSymbols", new JSONArray().put(bad));
+            MarketHistoryProjection p = MarketHistoryProjection.from(payload);
+            assertEquals(1, p.series.size());
+            assertEquals("AAA", p.series.get(0).label);
+            assertFalse(p.series.get(0).description.contains(bad));
+        }
+    }
+
     private static JSONObject payload(JSONObject... series) throws Exception {
         return new JSONObject().put("history", new JSONObject().put("periodDays", 7).put("series", new JSONArray(series)))
                 .put("sourceStatus", new JSONObject().put("history", new JSONObject().put("available", true).put("stale", false)));
