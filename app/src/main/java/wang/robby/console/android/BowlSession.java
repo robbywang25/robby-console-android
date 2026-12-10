@@ -100,10 +100,13 @@ final class BowlSession {
                 .setAudioFormat(new AudioFormat.Builder().setSampleRate(s.rate).setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
                 .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(Math.max(min * 2, 8192)).build();
             track.play();
+            AudioTrack output = track;
+            BowlAudioWrite.Writer writer = (samples, offset, length) ->
+                output.write(samples, offset, length, AudioTrack.WRITE_BLOCKING);
             int frames = 256; float[] buf = new float[frames * 2]; long quiet = 0;
             while (true) {
                 s.render(buf, frames);
-                if (track.write(buf, 0, buf.length, AudioTrack.WRITE_BLOCKING) < 0) break;
+                if (!BowlAudioWrite.writeFully(buf, writer)) break;
                 quiet = s.silent() ? quiet + frames : 0;
                 if (quiet > s.rate * 4L) synchronized (BowlSession.class) { if (s.silent()) { audio = null; break; } quiet = 0; }
             }
