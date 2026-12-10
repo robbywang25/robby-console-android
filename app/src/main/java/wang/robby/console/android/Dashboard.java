@@ -38,6 +38,8 @@ final class Dashboard {
         new Card("clocks", "时区时钟", "Tibo、北京等时区的当前时间", "history", null, null, true)
     );
     static final List<String> DEFAULT = List.of("services", "instances", "domains", "reminders", "tokens");
+    /** Every catalog id once, plus comma separators: the longest layout the editor can save. */
+    private static final int MAX_SAVED_LENGTH = ALL.stream().mapToInt(card -> card.id.length()).sum() + ALL.size() - 1;
 
     /** Token 额度 accounts left off the 看板 card, by account id (codex-1, today-cn…); unknown text is dropped. */
     static Set<String> hiddenTokens(String saved) {
@@ -151,9 +153,10 @@ final class Dashboard {
     static Set<String> hiddenTokens(android.content.Context c) { return hiddenTokens(c.getSharedPreferences("god-ui", android.content.Context.MODE_PRIVATE).getString(HIDDEN_TOKENS, null)); }
 
     static Card find(String id) { for (Card c : ALL) if (c.id.equals(id)) return c; return null; }
-    /** Saved value to an ordered combination: unknown and repeated ids are dropped; null (never saved) is the default set. */
+    /** Unknown and repeated ids are dropped; never-saved or oversized values use the default combination. */
     static List<String> parse(String saved) {
-        if (saved == null) return new ArrayList<>(DEFAULT);
+        // Bound corrupt preferences before split allocates an array and strings for every part.
+        if (saved == null || saved.length() > MAX_SAVED_LENGTH) return new ArrayList<>(DEFAULT);
         Set<String> ids = new LinkedHashSet<>();
         for (String part : saved.split(",")) { String id = part.trim(); if (find(id) != null) ids.add(id); }
         return new ArrayList<>(ids);
