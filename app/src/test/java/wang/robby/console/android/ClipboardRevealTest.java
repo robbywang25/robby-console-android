@@ -28,4 +28,36 @@ public class ClipboardRevealTest {
         JSONObject huge = new JSONObject().put("item", new JSONObject().put("id", ID).put("content", "a".repeat(ClipboardReveal.MAX_CHARACTERS + 1)));
         assertThrows(IllegalArgumentException.class, () -> ClipboardReveal.content(huge, ID));
     }
+    @Test public void copyReportsSuccessOnlyAfterTheWriterAcceptsTheText() {
+        String[] written = { null };
+        assertTrue(ClipboardReveal.copy(value -> { written[0] = value; return true; }, "synthetic body"));
+        assertEquals("synthetic body", written[0]);
+        assertTrue(ClipboardReveal.copyStatus(true).startsWith("已复制"));
+    }
+
+    @Test public void missingClipboardServiceDoesNotReportSuccess() {
+        assertFalse(ClipboardReveal.copy(value -> false, "synthetic body"));
+        assertFalse(ClipboardReveal.copy((ClipboardReveal.ClipboardWriter) null, "synthetic body"));
+        assertCopyFailureStatus();
+    }
+
+    @Test public void clipboardRejectionAndPlatformFailureAllowRetryWithTheSameBody() {
+        for (RuntimeException error : new RuntimeException[] { new SecurityException("denied"), new IllegalStateException("unavailable") }) {
+            String[] attempted = { null };
+            ClipboardReveal.ClipboardWriter writer = value -> { attempted[0] = value; throw error; };
+            assertFalse(ClipboardReveal.copy(writer, "synthetic body"));
+            assertEquals("synthetic body", attempted[0]);
+            assertTrue(ClipboardReveal.copy(value -> value.equals(attempted[0]), "synthetic body"));
+        }
+        assertCopyFailureStatus();
+    }
+
+    private static void assertCopyFailureStatus() {
+        String status = ClipboardReveal.copyStatus(false);
+        assertFalse(status.contains("已复制"));
+        assertFalse(status.contains("已清除"));
+        assertTrue(status.contains("重试"));
+        assertTrue(status.contains("选择文字"));
+        assertEquals(60_000L, ClipboardReveal.LIFETIME_MS);
+    }
 }
