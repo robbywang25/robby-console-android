@@ -41,6 +41,55 @@ public final class ControlPlaneUpgradeTest {
         assertEquals("engineering/v2", MobileApi.checkedPath("engineering/v2"));
     }
 
+    @Test public void mobileApiPrebuildsAnImmutableCatalogRouteSet() throws Exception {
+        // A static snapshot is deliberate: the feature manifest is not runtime routing data.
+        java.lang.reflect.Field field = MobileApi.class.getDeclaredField("CATALOG_ROUTES");
+        assertTrue(java.lang.reflect.Modifier.isStatic(field.getModifiers()));
+        assertTrue(java.lang.reflect.Modifier.isFinal(field.getModifiers()));
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked") java.util.Set<String> routes = (java.util.Set<String>) field.get(null);
+        java.util.Set<String> expected = new java.util.HashSet<>();
+        for (FeatureCatalog.Feature feature : FeatureCatalog.all()) {
+            if (!feature.local()) expected.add(feature.path);
+        }
+        assertEquals(expected, routes);
+        assertThrows(UnsupportedOperationException.class, () -> routes.add("unregistered"));
+        assertSame(routes, field.get(null));
+    }
+
+    @Test public void mobileApiKeepsEveryCatalogRouteAndQuery() {
+        for (FeatureCatalog.Feature feature : FeatureCatalog.all()) {
+            if (feature.local()) continue;
+            assertEquals(feature.path, MobileApi.checkedPath(feature.path));
+            String query = feature.path + "?limit=5&cursor=a%2Fb";
+            assertEquals(query, MobileApi.checkedPath(query));
+        }
+    }
+
+    @Test public void mobileApiKeepsSpecialAndDynamicRoutes() {
+        for (String route : new String[] {"travel-ledger/current/snapshot", "tokens/tibo/alerts",
+                "bootstrap", "tokens/catalog", "engineering/v2", "account/status", "account/email/send",
+                "clipboard/0123456789abcdef0123456789abcdef/reveal", "travel-ledger/entry-writes/trash"}) {
+            assertEquals(route, MobileApi.checkedPath(route));
+            assertEquals(route + "?limit=5", MobileApi.checkedPath(route + "?limit=5"));
+        }
+        for (String kind : new String[] {"entry-writes", "people-writes"}) {
+            for (String action : new String[] {"context", "prepare", "commit", "receipt", "resolve"}) {
+                String route = "travel-ledger/" + kind + "/" + action;
+                assertEquals(route, MobileApi.checkedPath(route));
+            }
+        }
+    }
+
+    @Test public void mobileApiRejectsUnregisteredAndMalformedRoutes() {
+        for (String route : new String[] {null, "", "/overview", "unknown", "unknown?limit=5",
+                "engineering/v3", "engineering/services/demo-1", "engineering/services/", "engineering/services/demo-1/unknown",
+                "clipboard/short/reveal", "travel-ledger/people-writes/trash", "overview/../tokens",
+                "engineering//v2", "overview#fragment", "overview?next=https://evil.example"}) {
+            assertThrows(String.valueOf(route), IllegalArgumentException.class, () -> MobileApi.checkedPath(route));
+        }
+    }
+
     @Test public void bootstrapRejectsMalformedCapabilityPaths() throws Exception {
         assertEngineeringFallback("/api/mobile/v1/engineering//v2");
     }

@@ -10,6 +10,15 @@ import wang.robby.console.android.auth.AuthSession;
 
 /** Bounded, no-redirect, bearer-only transport to the fixed private mobile API. */
 public final class MobileApi {
+    // FeatureCatalog is a static app manifest; snapshot its routes once, excluding local-only tools.
+    private static final Set<String> CATALOG_ROUTES = catalogRoutes();
+    private static Set<String> catalogRoutes() {
+        Set<String> routes = new java.util.HashSet<>();
+        for (FeatureCatalog.Feature feature : FeatureCatalog.all()) {
+            if (!feature.local()) routes.add(feature.path);
+        }
+        return java.util.Collections.unmodifiableSet(routes);
+    }
     private final AuthSession auth;
     public MobileApi(AuthSession auth) { this.auth = auth; }
     public static final class ApiError extends IOException {
@@ -21,7 +30,7 @@ public final class MobileApi {
         if (path == null || path.length()>5000 || !path.matches("[a-z0-9][a-z0-9/-]*(\\?[a-zA-Z0-9_=&%.-]+)?") || path.contains("..") || path.contains("//"))
             throw new IllegalArgumentException("接口地址无效");
         String route = path.split("\\?",2)[0];
-        boolean known = FeatureCatalog.all().stream().anyMatch(f -> f.path.equals(route));
+        boolean known = CATALOG_ROUTES.contains(route);
         if (!known && !route.equals("travel-ledger/current/snapshot") && !route.equals("tokens/tibo/alerts") && !route.equals(AccountCenter.BOOTSTRAP) && !route.equals(AccountCenter.TOKENS_CATALOG) && !route.equals(AccountCenter.ENGINEERING_V2) && !ledgerRoute(route) && !AccountCenter.readRoute(route) && !AccountCenter.writeRoute(route) && !route.matches("clipboard/[a-f0-9]{32}/reveal"))
             throw new IllegalArgumentException("接口未登记");
         return path;
