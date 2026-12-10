@@ -1713,11 +1713,11 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         worker.execute(()->{try{String text=ClipboardReveal.content(read(ClipboardReveal.route(id)),id);runOnUiThread(()->{if(!isDestroyed())shown.accept(text);});}
             catch(Exception e){runOnUiThread(()->{if(!isDestroyed())failed.accept(safeError(e));});}});
     }
-    @Override public void clipboardCreate(String content,int ttlDays,Runnable onDone,java.util.function.Consumer<String> onError){
+    @Override public void clipboardCreate(String content,int ttlDays,String idempotencyKey,Runnable onDone,java.util.function.Consumer<String> onError){
         if(PreviewMode.isBuild()){onError.accept("界面预览不写入真实云端剪贴板。");return;}
         if(federatedSession()){onError.accept(ClipboardActions.federatedNotice());return;}
         worker.execute(()->{
-            try{api.post(AccountCenter.CLIPBOARD_CREATE,ClipboardActions.createBody(content,ttlDays),MobileApi.newIdempotencyKey());
+            try{api.post(AccountCenter.CLIPBOARD_CREATE,ClipboardActions.createBody(content,ttlDays),idempotencyKey);
                 runOnUiThread(()->{if(isDestroyed())return;snapshots.remove("clipboard");onDone.run();toast("已创建私密剪贴内容");FeatureCatalog.Feature f=find("clipboard");if(f!=null&&"clipboard".equals(selectedId))showFeature(f,true);});}
             catch(Exception e){runOnUiThread(()->{if(!isDestroyed())onError.accept(ClipboardActions.explainError(e));});}
         });

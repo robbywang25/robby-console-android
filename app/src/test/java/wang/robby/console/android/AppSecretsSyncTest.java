@@ -1,6 +1,12 @@
 package wang.robby.console.android;
 
 import static org.junit.Assert.*;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
+import java.lang.reflect.Proxy;
+import java.util.HashMap;
+import java.util.Map;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Test;
@@ -9,6 +15,106 @@ import wang.robby.console.android.AppSecretsSync.Step;
 /** 心力球's keys and the 米家 lamp across phones: when this phone uploads, applies the account's copy, or leaves it, and what it accepts. */
 public final class AppSecretsSyncTest {
     private static final String AT = "2026-10-23T01:00:00Z", LATER = "2026-10-23T02:00:00Z";
+
+    @Test public void incompatibleAccountDocumentsNeverUploadOrChangeLocalValues() throws Exception {
+        JSONObject keys = new JSONObject();
+        for (String f : AppSecretsSync.FIELDS) keys.put(f, JSONObject.NULL);
+        JSONObject lamp = AppSecretsSync.light("台灯", "192.168.1.15", "00112233445566778899aabbccddeeff");
+        for (Object document : new Object[] {
+                new JSONObject(keys.toString()).put("futureKey", "future-value"),
+                new JSONObject(keys.toString()).put(AppSecretsSync.LIGHT, lamp.put("futureSetting", true)),
+                "a future document encoding", null }) {
+            for (boolean dirty : new boolean[] {false, true}) {
+              for (boolean legacy : new boolean[] {false, true}) {
+                MemoryPreferences p = new MemoryPreferences();
+                p.values.put("model", "local-model");
+                p.values.put(MindBall.KEY_DEEPSEEK, "synthetic-sealed-value");
+                p.values.put(AppSecretsSync.DIRTY, dirty); p.values.put(AppSecretsSync.LIGHT_DIRTY, dirty);
+                p.values.put(AppSecretsSync.SYNCED_AT, AT); p.values.put(AppSecretsSync.SYNCED_V2, true);
+                p.values.put(AppSecretsSync.KEYS_REV, 3); p.values.put(AppSecretsSync.LIGHT_REV, 4);
+                Map<String, Object> before = new HashMap<>(p.values);
+                int[] uploads = {0};
+                try {
+                    AppSecretsSync.once(p.context(), p.prefs, new AppSecretsSync.Requests() {
+                        @Override public JSONObject get(String path) throws Exception {
+                            if (legacy && AppSecretsSync.V2.equals(path)) throw new MobileApi.ApiError(404, "not_found", "legacy gateway");
+                            JSONObject result = new JSONObject().put("updatedAt", LATER);
+                            return document == null ? result : result.put("secrets", document);
+                        }
+                        @Override public JSONObject post(String path, JSONObject body) throws Exception { uploads[0]++; return new JSONObject().put("updatedAt", LATER); }
+                    });
+                    fail("an incompatible document must pause synchronization");
+                } catch (AppSecretsSync.IncompatibleDocument expected) {
+                    assertTrue(expected.getMessage().contains("格式暂不兼容"));
+                    assertTrue(expected.getMessage().contains("本机值已保留"));
+                    assertTrue(expected.getMessage().contains("重试同步"));
+                }
+                assertEquals("an incompatible account copy must never be replaced", 0, uploads[0]);
+                assertEquals("keep values, dirty flags and the last accepted stamp", before, p.values);
+              }
+            }
+        }
+    }
+    @Test public void retryingAfterCompatibilityReturnsSendsTheRetainedPendingChange() throws Exception {
+        MemoryPreferences p = new MemoryPreferences(); p.values.put("model", "local-model");
+        p.values.put(AppSecretsSync.DIRTY, true); p.values.put(AppSecretsSync.LIGHT_DIRTY, true);
+        JSONObject keys = new JSONObject(); for (String f : AppSecretsSync.FIELDS) keys.put(f, JSONObject.NULL);
+        boolean[] compatible = {false}; int[] uploads = {0};
+        AppSecretsSync.Requests api = new AppSecretsSync.Requests() {
+            @Override public JSONObject get(String path) throws Exception {
+                JSONObject doc = new JSONObject(keys.toString()).put(AppSecretsSync.LIGHT, JSONObject.NULL);
+                if (!compatible[0]) doc.put("futureKey", true);
+                return new JSONObject().put("secrets", doc).put("updatedAt", LATER);
+            }
+            @Override public JSONObject post(String path, JSONObject body) throws Exception {
+                uploads[0]++; assertEquals("local-model", body.getString("model"));
+                return new JSONObject().put("updatedAt", LATER);
+            }
+        };
+        try { AppSecretsSync.once(p.context(), p.prefs, api); fail("must pause"); }
+        catch (AppSecretsSync.IncompatibleDocument expected) {}
+        assertTrue(p.prefs.getBoolean(AppSecretsSync.DIRTY, false)); assertEquals(0, uploads[0]);
+        compatible[0] = true; AppSecretsSync.once(p.context(), p.prefs, api);
+        assertEquals(1, uploads[0]); assertEquals("local-model", p.values.get("model"));
+        assertFalse(p.prefs.getBoolean(AppSecretsSync.DIRTY, true));
+        assertFalse(p.prefs.getBoolean(AppSecretsSync.LIGHT_DIRTY, true));
+        assertEquals(LATER, p.values.get(AppSecretsSync.SYNCED_AT));
+    }
+    @Test public void anExplicitlyEmptyAccountStillAcceptsLocalChanges() throws Exception {
+        MemoryPreferences p = new MemoryPreferences(); p.values.put("model", "local-model");
+        int[] uploads = {0};
+        AppSecretsSync.once(p.context(), p.prefs, new AppSecretsSync.Requests() {
+            @Override public JSONObject get(String path) throws Exception { return new JSONObject().put("secrets", JSONObject.NULL); }
+            @Override public JSONObject post(String path, JSONObject body) throws Exception {
+                uploads[0]++; assertEquals("local-model", body.getString("model")); return new JSONObject().put("updatedAt", LATER);
+            }
+        });
+        assertEquals(1, uploads[0]);
+    }
+    private static final class MemoryPreferences {
+        final Map<String, Object> values = new HashMap<>();
+        final SharedPreferences.Editor editor = (SharedPreferences.Editor) Proxy.newProxyInstance(
+            SharedPreferences.Editor.class.getClassLoader(), new Class<?>[]{SharedPreferences.Editor.class}, (proxy, method, args) -> {
+                switch (method.getName()) {
+                    case "putString", "putBoolean", "putInt" -> values.put((String) args[0], args[1]);
+                    case "remove" -> values.remove(args[0]);
+                    case "apply" -> { return null; }
+                    default -> throw new AssertionError(method.getName());
+                }
+                return proxy;
+            });
+        final SharedPreferences prefs = (SharedPreferences) Proxy.newProxyInstance(
+            SharedPreferences.class.getClassLoader(), new Class<?>[]{SharedPreferences.class}, (proxy, method, args) -> switch (method.getName()) {
+                case "getString", "getBoolean", "getInt" -> values.getOrDefault(args[0], args[1]);
+                case "contains" -> values.containsKey(args[0]);
+                case "edit" -> editor;
+                default -> throw new AssertionError(method.getName());
+            });
+        Context context() { return new ContextWrapper(null) {
+            @Override public Context getApplicationContext() { return this; }
+            @Override public SharedPreferences getSharedPreferences(String name, int mode) { return prefs; }
+        }; }
+    }
 
     @Test public void anUnsentChangeHereIsUploadedFirst() {
         assertEquals(Step.UPLOAD, AppSecretsSync.decide(true, true, AT, LATER, true, true, false));
