@@ -282,7 +282,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         if(!federated&&!web&&!browserLogin&&NativeLogin.supported(this)){session.setText("正在用通行密钥登录…");nativeLogin.start(url);return;}
         session.setText(federated?"请在登录页选择 Google 账号":browserLogin?"请在浏览器完成 Passkey 登录":"请在登录页完成 Passkey 验证");
         try{
-            if(browserLogin){startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));return;}
+            if(browserLogin){startActivityForResult(new Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE),AUTH_TAB);return;}
             // Auth Tab (Chrome 137+): the sign-in page, and its Passkey sheet, open over the app; when it reaches the
             // callback it closes and returns the URL as this activity's result, verified against god.robby.wang's
             // assetlinks. Browsers without Auth Tab read the same intent as a Custom Tab or a normal page, and the
@@ -316,7 +316,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         // RESULT_CANCELED: keep an App Link fallback eligible, but a separately started login must drop this target.
         if(result==RESULT_CANCELED)requestedFeature.onBrowserReturned();
     }
-    @Override public void onAuthError(String message){if(resumed&&!isDestroyed()){build();error("登录未完成",message);}}
+    @Override public void onAuthError(String message){requestedFeature.clear();if(resumed&&!isDestroyed()){build();error("登录未完成",message);}}
     private void build() {
         ticker.removeCallbacks(pageTick);ticker.removeCallbacks(boardTick);boardShells=new HashMap<>();saveViewport();viewportReady=false;++generation;board=null;
         boolean logged=loggedIn();
