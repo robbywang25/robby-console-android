@@ -1,5 +1,6 @@
 package wang.robby.console.android;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -86,6 +87,7 @@ final class TokenDeviceProjection {
         int accounts = count(summary, "accounts"), ready = count(summary, "readyAccounts");
         int online = count(summary, "onlineDevices"), working = count(summary, "workingAgents");
         int sessions = count(summary, "workingSessions");
+        if (accounts < 0 || ready < 0 || online < 0 || working < 0 || sessions < 0) return null;
         int devicesLeft = MAX_DEVICES, agentsLeft = MAX_AGENTS;
         Map<String, AccountDevices> map = new LinkedHashMap<>();
         JSONObject rawBy = root.optJSONObject("byAccount");
@@ -95,6 +97,9 @@ final class TokenDeviceProjection {
                 JSONObject acc = rawBy.optJSONObject(id);
                 if (acc == null) continue;
                 JSONObject s = acc.optJSONObject("summary");
+                int accountOnline = count(s, "onlineDevices"), accountWorking = count(s, "workingAgents");
+                int accountSessions = count(s, "workingSessions");
+                if (accountOnline < 0 || accountWorking < 0 || accountSessions < 0) return null;
                 List<DeviceInfo> devices = new ArrayList<>();
                 int omittedDevices = 0, omittedAgents = 0;
                 JSONArray devArr = acc.optJSONArray("devices");
@@ -126,8 +131,8 @@ final class TokenDeviceProjection {
                     }
                 }
                 map.put(id, new AccountDevices(id, clean(acc.optString("status", "unavailable")),
-                    clean(acc.optString("updatedAt", "")), count(s, "onlineDevices"), count(s, "workingAgents"),
-                    count(s, "workingSessions"), Boolean.TRUE.equals(acc.opt("truncated")), devices,
+                    clean(acc.optString("updatedAt", "")), accountOnline, accountWorking,
+                    accountSessions, Boolean.TRUE.equals(acc.opt("truncated")), devices,
                     omittedDevices, omittedAgents));
             }
         }
@@ -142,7 +147,15 @@ final class TokenDeviceProjection {
         return "本页省略 " + details + "，概览计数仍包含全部数据。";
     }
 
-    private static int count(JSONObject summary, String key) { return summary == null ? 0 : summary.optInt(key, 0); }
+    /** Required counts are nonnegative numeric integers that fit the model; -1 means incompatible. */
+    private static int count(JSONObject summary, String key) {
+        Object value = summary == null ? null : summary.opt(key);
+        if (!(value instanceof Number)) return -1;
+        try {
+            int count = new BigDecimal(value.toString()).intValueExact();
+            return count >= 0 ? count : -1;
+        } catch (NumberFormatException | ArithmeticException e) { return -1; }
+    }
     private static String clean(String v) {
         return v == null ? "" : v.replaceAll("[\\u0000-\\u001f\\u007f-\\u009f]", " ").trim();
     }

@@ -64,7 +64,8 @@ public final class NewFeaturesContractTest {
         TokenDeviceProjection.Model devs = TokenDeviceProjection.parse(new JSONObject()
             .put("schemaVersion", 1)
             .put("summary", new JSONObject().put("accounts", 1).put("readyAccounts", 1).put("onlineDevices", 1).put("workingAgents", 1).put("workingSessions", 2))
-            .put("byAccount", new JSONObject().put("codex-1", new JSONObject().put("status", "ready").put("devices", new JSONArray()))));
+            .put("byAccount", new JSONObject().put("codex-1", new JSONObject().put("status", "ready").put("devices", new JSONArray())
+                .put("summary", new JSONObject().put("onlineDevices", 1).put("workingAgents", 1).put("workingSessions", 2)))));
         assertEquals(2, devs.workingSessions);
 
         JSONObject qm = MindBallPage.quickMemoBody("今日总结内容");
