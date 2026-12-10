@@ -218,9 +218,28 @@ final class MindBall {
         synchronized (LOCK) {
             File tmp = new File(dir(c), day + ".json.tmp");
             try {
-                try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(value.toString().getBytes(StandardCharsets.UTF_8)); out.getFD().sync(); }
+                writeTemporary(tmp, value);
                 if (!tmp.renameTo(dayFile(c, day))) throw new IOException("rename");
             } catch (IOException failed) { throw new StorageError(failed); }
+        }
+    }
+    private static void writeTemporary(File tmp, JSONObject value) throws IOException {
+        try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(value.toString().getBytes(StandardCharsets.UTF_8)); out.getFD().sync(); }
+    }
+    /** Check the real staging path and a same-directory replacement before paying for a request. Never rewrite the day.
+     * A later disk failure is still possible; the commit re-reads the day and that failure affects only this date. */
+    private static JSONObject dayForRequest(Context c, String day) throws IOException {
+        synchronized (LOCK) {
+            JSONObject value = readDay(c, day);
+            File tmp = new File(dir(c), day + ".json.tmp"), probe = null;
+            boolean staged = false;
+            try {
+                writeTemporary(tmp, value); staged = true;
+                probe = File.createTempFile(day + "-", ".probe", dir(c));
+                if (!tmp.renameTo(probe)) throw new IOException("rename probe");
+                return value;
+            } catch (IOException failed) { throw new StorageError(failed); }
+            finally { if (staged) tmp.delete(); if (probe != null) probe.delete(); }
         }
     }
     /** Marks a 待办 done or open again; the mark survives later re-summaries because it is keyed by the item's text. */
@@ -243,6 +262,11 @@ final class MindBall {
     }
     /** Drops days older than {@link #KEEP_DAYS}, audio that could not be transcribed for two days, and segments cut off by a killed process. */
     static void purge(Context c) {
+        // A process can stop between the preflight rename and cleanup. These are disposable copies, never records.
+        synchronized (LOCK) {
+            File[] probes = dir(c).listFiles((d, name) -> name.matches("\\d{4}-\\d{2}-\\d{2}-\\d+\\.probe"));
+            if (probes != null) for (File f : probes) f.delete();
+        }
         String oldest = LocalDate.now(ZoneId.systemDefault()).minusDays(KEEP_DAYS - 1).toString();
         for (String d : days(c)) if (d.compareTo(oldest) < 0) dayFile(c, d).delete();
         long cutoff = System.currentTimeMillis() - 2 * 86_400_000L;
@@ -329,17 +353,22 @@ final class MindBall {
         if (epoch != round) return;
         purge(c);
         String error = ""; int dropped = 0;
+        Set<String> blockedDays = new LinkedHashSet<>();
         List<String> transcribed = new ArrayList<>(); List<File> refused = new ArrayList<>();
         for (File f : pending(c)) {
             if (epoch != round) return;
-            String key = requests.key(KEY_ASR); if (key == null) { error = "未填写转写服务的 API Key，录音先留在手机上"; break; }
+            String d = dayOf(startOf(f)); if (blockedDays.contains(d)) continue;
             try {
+                dayForRequest(c, d);
+                if (epoch != round) return;
+                String key = requests.key(KEY_ASR); if (key == null) { error = "未填写转写服务的 API Key，录音先留在手机上"; break; }
                 String text = requests.transcribe(f, key).trim();
-                String d = dayOf(startOf(f)); if (!text.isEmpty() && append(c, round, d, startOf(f), endOf(f), text)) transcribed.add(d);
+                if (!text.isEmpty() && append(c, round, d, startOf(f), endOf(f), text)) transcribed.add(d);
                 f.delete();
                 // The service took this segment with the same settings, so the one it refused just before is an unusable file.
                 for (File r : refused) r.delete(); dropped += refused.size(); refused.clear(); error = "";
-            } catch (IOException | JSONException e) {
+            } catch (StorageError local) { blockedDays.add(d); }
+            catch (IOException | JSONException e) {
                 error = "转写失败：" + reason(e);
                 // One refused file must not hold the queue behind it for two days; two in a row point at the settings instead.
                 if (!(e instanceof HttpError) || !fileRefused(((HttpError) e).status) || !refused.isEmpty()) break;
@@ -350,19 +379,25 @@ final class MindBall {
         String today = today();
         for (String d : summaryDays(transcribed, days(c), today)) {
             if (epoch != round) return;
+            if (blockedDays.contains(d)) continue;
             JSONObject day;
             try { synchronized (LOCK) { day = readDay(c, d); } }
-            catch (IOException broken) { if (error.isEmpty()) error = "整理失败：" + reason(broken); continue; }
+            catch (IOException broken) { blockedDays.add(d); continue; }
             JSONArray segs = day.optJSONArray("segments"); if (segs == null || segs.length() == 0) continue;
             if (!summaryDue(force, d.equals(today), day, System.currentTimeMillis())) continue;
             String key = requests.key(KEY_DEEPSEEK); if (key == null) { if (error.isEmpty()) error = "未填写 DeepSeek API Key，暂不能整理时间线"; break; }
             try {
+                // Recheck after the due/key checks; a persistent write failure must not trigger another model request.
+                dayForRequest(c, d);
+                if (epoch != round) return;
                 JSONObject timeline = requests.summarize(d, segs, key);
                 if (!saveSummary(c, round, d, day, timeline, System.currentTimeMillis())) return;
-            } catch (JSONException e) { if (error.isEmpty()) error = "整理失败：" + reason(e); }
+            } catch (StorageError local) { blockedDays.add(d); }
+            catch (JSONException e) { if (error.isEmpty()) error = "整理失败：" + reason(e); }
             // The key, the balance or the network: the other days would fail the same way, so they wait for the next round.
             catch (IOException e) { if (error.isEmpty()) error = "整理失败：" + reason(e); break; }
         }
+        if (!blockedDays.isEmpty()) error = String.join("、", blockedDays) + "：" + STORAGE_MESSAGE + (error.isEmpty() ? "" : "；" + error);
         synchronized (LOCK) { if (epoch == round) prefs(c).edit().putString("lastError", error).apply(); }
     }
     /** False when 清除全部 came after the round began: the text is dropped with everything else. */

@@ -165,12 +165,55 @@ public final class TokensModelTest {
         assertEquals("a passed ordinary reset invalidates the permission reading", "stale", TokensModel.boardStatus(a, T));
         assertNull(codexBoard(a, T));
     }
+    @Test public void codexDetailUsesTheSameSourceFreshnessAsTheBoard() throws Exception {
+        org.json.JSONObject a = codexTile().put("lastSuccessAt", iso(T));
+        a.getJSONArray("windows").getJSONObject(0).put("startsAt", iso(T - 6 * 24 * H - 12 * H))
+                .put("resetsAt", iso(T + 12 * H)).put("remainingPercent", 60);
+        for (Object source : new Object[]{org.json.JSONObject.NULL, "", "not-a-date", T, iso(T - 120_001), iso(T + 60_001)}) {
+            a.put("sourceCollectedAt", source);
+            assertHistoricalCodexDetail(a);
+        }
+        a.remove("sourceCollectedAt");
+        assertHistoricalCodexDetail(a);
+        for (long source : new long[]{T - 120_000, T, T + 60_000}) {
+            a.put("sourceCollectedAt", iso(source));
+            assertEquals("connected", TokensModel.boardStatus(a, T));
+            assertEquals(TokensModel.boardStatus(a, T), TokensModel.effectiveStatus(a, T));
+            assertEquals("60%", TokensModel.headline(a, T));
+            assertEquals("Points 点数", TokensModel.balances(a, T).get(0)[0]);
+            assertEquals("重置卡明细", TokensModel.cards(a, SHANGHAI, T).heading);
+            assertEquals("即将重置", TokensModel.pace(a, T));
+        }
+        a.put("sourceCollectedAt", iso(T - 120_000));
+        assertEquals("stale", TokensModel.effectiveStatus(a, T + 1));
+        a.put("sourceCollectedAt", iso(T));
+        a.getJSONArray("windows").put(window("reserve", "备用", 0, "reserve").put("resetsAt", iso(T)));
+        assertEquals("a reserve reset does not expire the reading", "connected", TokensModel.effectiveStatus(a, T));
+        a.remove("sourceCollectedAt");
+        a.put("status", "needs_auth");
+        assertEquals("source freshness must retain authentication failures", "needs_auth", TokensModel.effectiveStatus(a, T));
+        a.put("product", "grok").put("status", "connected");
+        a.getJSONArray("windows").remove(1);
+        assertEquals("other products need no Codex source date", "connected", TokensModel.effectiveStatus(a, T));
+    }
+    private static void assertHistoricalCodexDetail(org.json.JSONObject a) throws Exception {
+        String before = a.toString();
+        assertEquals("stale", TokensModel.boardStatus(a, T));
+        assertEquals(TokensModel.boardStatus(a, T), TokensModel.effectiveStatus(a, T));
+        assertEquals("待更新", TokensModel.headline(a, T));
+        assertEquals("上次 Points", TokensModel.balances(a, T).get(0)[0]);
+        assertEquals("22,832.98", TokensModel.balances(a, T).get(0)[1]);
+        assertEquals("重置卡明细（上次记录）", TokensModel.cards(a, SHANGHAI, T).heading);
+        assertNull("historical readings never show pace", TokensModel.pace(a, T));
+        assertEquals("rendering preserves the last reading", before, a.toString());
+    }
     static final java.time.ZoneId SHANGHAI = java.time.ZoneId.of("Asia/Shanghai");
     static final long T = java.time.Instant.parse("2026-10-17T02:00:00Z").toEpochMilli();
     static String iso(long ms) { return java.time.Instant.ofEpochMilli(ms).toString(); }
     static org.json.JSONObject codexTile() throws Exception {
         return new org.json.JSONObject().put("id", "codex-1").put("provider", "OpenAI").put("product", "codex").put("label", "ChatGPT Codex").put("status", "connected")
-                .put("lastSuccessAt", iso(T - 30_000)).put("profile", new org.json.JSONObject().put("email", "me@example.com"))
+                .put("lastSuccessAt", iso(T - 30_000)).put("sourceCollectedAt", iso(T - 30_000))
+                .put("profile", new org.json.JSONObject().put("email", "me@example.com"))
                 .put("subscription", new org.json.JSONObject().put("planName", "ChatGPT Pro 500").put("planMultiplier", 25))
                 .put("monthlyCost", new org.json.JSONObject().put("basis", "official-price").put("amountMinor", 50000).put("currency", "USD"))
                 .put("windows", new org.json.JSONArray().put(window("primary", "5 小时", 13, "default").put("resetsAt", iso(T + 5 * H))))

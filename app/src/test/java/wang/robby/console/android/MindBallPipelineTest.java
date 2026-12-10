@@ -58,8 +58,9 @@ public final class MindBallPipelineTest {
     }
     private static class Requests implements MindBall.Requests {
         final List<String> days = new ArrayList<>(), inputs = new ArrayList<>();
+        final List<File> transcriptions = new ArrayList<>();
         @Override public String key(String name) { return "synthetic-key"; }
-        @Override public String transcribe(File file, String key) throws IOException, JSONException { return "synthetic retry"; }
+        @Override public String transcribe(File file, String key) throws IOException, JSONException { transcriptions.add(file); return "synthetic retry"; }
         @Override public JSONObject summarize(String day, JSONArray segments, String key) throws IOException, JSONException {
             days.add(day); String input = MindBall.transcript(day, segments, ZoneId.systemDefault()); inputs.add(input);
             return new JSONObject().put("items", new JSONArray()).put("summary", input);
@@ -107,11 +108,143 @@ public final class MindBallPipelineTest {
         File pending = audio(c, day, 12); Requests requests = new Requests();
         MindBall.processLocal(c, true, round(), requests);
         assertTrue("failed persistence must keep the recording", pending.exists());
+        assertTrue("do not upload audio for an unreadable day", requests.transcriptions.isEmpty());
         assertTrue(requests.days.isEmpty());
         assertEquals(broken, new String(Files.readAllBytes(dayFile(c, day).toPath()), StandardCharsets.UTF_8));
         assertTrue(MindBall.lastError(c).contains("已保留原文件"));
         assertEquals("本机记录无法读写，已保留原文件", MindBall.readError(MindBall.day(c, day)));
         assertEquals("本机记录无法读写，已保留原文件", MindBall.status(c));
+    }
+    @Test public void corruptOldDayCannotBlockHealthyAudioOrRepeatPaidRequests() throws Exception {
+        Context c = context(); String brokenDay = ago(1), today = MindBall.today();
+        byte[] original = "{\"segments\":[".getBytes(StandardCharsets.UTF_8);
+        Files.write(dayFile(c, brokenDay).toPath(), original);
+        File oldFirst = audio(c, brokenDay, 12), oldSecond = audio(c, brokenDay, 13), healthy = audio(c, today, 1);
+        Requests requests = new Requests();
+        for (int i = 0; i < 2; i++) MindBall.processLocal(c, true, round(), requests);
+        assertEquals(List.of(healthy), requests.transcriptions);
+        assertEquals(List.of(today), requests.days);
+        assertTrue(oldFirst.exists()); assertTrue(oldSecond.exists()); assertFalse(healthy.exists());
+        assertEquals(1, MindBall.day(c, today).getJSONArray("segments").length());
+        assertEquals(0, MindBall.pendingSummarySegments(MindBall.day(c, today)));
+        assertArrayEquals(original, Files.readAllBytes(dayFile(c, brokenDay).toPath()));
+        assertTrue("later success must not erase the failing date", MindBall.lastError(c).contains(brokenDay));
+    }
+    @Test public void unwritableNewDaySkipsUploadAndRecoversAfterStorageIsFixed() throws Exception {
+        Context c = context(); String brokenDay = ago(1), today = MindBall.today();
+        File blocker = new File(MindBall.dir(c), brokenDay + ".json.tmp"); assertTrue(blocker.mkdir());
+        File old = audio(c, brokenDay, 12), healthy = audio(c, today, 1);
+        Requests requests = new Requests();
+        for (int i = 0; i < 2; i++) MindBall.processLocal(c, true, round(), requests);
+        assertEquals(List.of(healthy), requests.transcriptions); assertEquals(List.of(today), requests.days);
+        assertTrue(old.exists()); assertFalse(dayFile(c, brokenDay).exists());
+        assertTrue("preflight must not remove a staging-path obstruction", blocker.isDirectory());
+        assertTrue(blocker.delete()); MindBall.processLocal(c, true, round(), requests);
+        assertEquals(List.of(healthy, old), requests.transcriptions);
+        assertEquals(List.of(today, brokenDay), requests.days);
+        assertFalse(old.exists()); assertEquals("", MindBall.lastError(c));
+    }
+    @Test public void dayCorruptedWhileTranscribingIsIsolatedAndNotUploadedAgain() throws Exception {
+        Context c = context(); String brokenDay = ago(1), today = MindBall.today();
+        File old = audio(c, brokenDay, 12), laterSameDay = audio(c, brokenDay, 13), healthy = audio(c, today, 1);
+        byte[] broken = "{\"segments\":7}".getBytes(StandardCharsets.UTF_8);
+        Requests requests = new Requests() {
+            @Override public String transcribe(File file, String key) throws IOException, JSONException {
+                if (file.equals(old)) Files.write(dayFile(c, brokenDay).toPath(), broken);
+                return super.transcribe(file, key);
+            }
+        };
+        for (int i = 0; i < 2; i++) MindBall.processLocal(c, true, round(), requests);
+        assertEquals(List.of(old, healthy), requests.transcriptions);
+        assertEquals(List.of(today), requests.days);
+        assertTrue(old.exists()); assertTrue(laterSameDay.exists()); assertFalse(healthy.exists());
+        assertArrayEquals(broken, Files.readAllBytes(dayFile(c, brokenDay).toPath()));
+    }
+    @Test public void unwritableSummaryDaySkipsModelAndAllowsHistoryToFinish() throws Exception {
+        Context c = context(); String today = MindBall.today(), historical = ago(7);
+        append(c, today, 12, "synthetic blocked"); append(c, historical, 12, "synthetic history");
+        byte[] original = Files.readAllBytes(dayFile(c, today).toPath());
+        File blocker = new File(MindBall.dir(c), today + ".json.tmp"); assertTrue(blocker.mkdir());
+        Requests requests = new Requests();
+        for (int i = 0; i < 2; i++) MindBall.processLocal(c, true, round(), requests);
+        assertEquals(List.of(historical), requests.days);
+        assertArrayEquals(original, Files.readAllBytes(dayFile(c, today).toPath()));
+        assertEquals(1, MindBall.pendingSummarySegments(MindBall.day(c, today)));
+        assertEquals(0, MindBall.pendingSummarySegments(MindBall.day(c, historical)));
+        assertTrue(MindBall.lastError(c).contains(today));
+        assertTrue(blocker.delete()); MindBall.processLocal(c, true, round(), requests);
+        assertEquals(List.of(historical, today), requests.days);
+        assertEquals("", MindBall.lastError(c));
+    }
+    @Test public void summaryCommitStorageFailureIsIsolatedAndPreflightStopsTheNextRequest() throws Exception {
+        for (boolean corruptDuringRequest : new boolean[] {false, true}) {
+            Context c = context(); MindBall.clearAll(c); String today = MindBall.today(), historical = ago(7);
+            append(c, today, 12, "synthetic blocked"); append(c, historical, 12, "synthetic history");
+            byte[] original = Files.readAllBytes(dayFile(c, today).toPath());
+            byte[] broken = "{\"timeline\":7}".getBytes(StandardCharsets.UTF_8);
+            Requests requests = new Requests() {
+                @Override public JSONObject summarize(String d, JSONArray segments, String key) throws IOException, JSONException {
+                    if (d.equals(today)) {
+                        assertArrayEquals("preflight never rewrites the source day", original, Files.readAllBytes(dayFile(c, today).toPath()));
+                        if (corruptDuringRequest) Files.write(dayFile(c, today).toPath(), broken);
+                        else {
+                            File blocker = new File(MindBall.dir(c), today + ".json.tmp");
+                            if (!blocker.exists()) assertTrue(blocker.mkdir());
+                        }
+                    }
+                    return super.summarize(d, segments, key);
+                }
+            };
+            for (int i = 0; i < 2; i++) MindBall.processLocal(c, true, round(), requests);
+            assertEquals(List.of(today, historical), requests.days);
+            assertArrayEquals(corruptDuringRequest ? broken : original, Files.readAllBytes(dayFile(c, today).toPath()));
+            assertEquals(0, MindBall.pendingSummarySegments(MindBall.day(c, historical)));
+            assertTrue(MindBall.lastError(c).contains(today));
+            // Clear the synthetic staging blocker so the next case starts with clean storage.
+            File blocker = new File(MindBall.dir(c), today + ".json.tmp"); if (blocker.exists()) assertTrue(blocker.delete());
+            assertEquals(0, MindBall.dir(c).listFiles((dir, name) -> name.endsWith(".probe")).length);
+        }
+    }
+    @Test public void oldCorruptRetainedDayHasDatedErrorAndRemainsSelectable() throws Exception {
+        Context c = context(); String today = MindBall.today(), brokenDay = ago(20);
+        for (int i = 1; i < MindBall.KEEP_DAYS; i++) append(c, ago(i), 12, "synthetic day " + i);
+        Files.write(dayFile(c, brokenDay).toPath(), "{".getBytes(StandardCharsets.UTF_8));
+        Requests requests = new Requests(); MindBall.processLocal(c, true, round(), requests);
+        assertEquals(brokenDay + "：本机记录无法读写，已保留原文件", MindBall.lastError(c));
+        assertFalse(requests.days.contains(brokenDay)); assertEquals(MindBall.KEEP_DAYS - 2, requests.days.size());
+        List<String> selectable = MindBallPage.recordDays(MindBall.days(c), today);
+        assertEquals(MindBall.KEEP_DAYS, selectable.size()); assertEquals(today, selectable.get(0));
+        assertEquals(ago(29), selectable.get(selectable.size() - 1)); assertTrue(selectable.indexOf(brokenDay) >= 14);
+        assertFalse(MindBall.readError(MindBall.day(c, brokenDay)).isEmpty());
+    }
+    @Test public void interruptedPreflightCopiesAreRemovedWithoutTouchingDayRecords() throws Exception {
+        Context c = context(); String today = MindBall.today(); append(c, today, 12, "synthetic retained record");
+        byte[] original = Files.readAllBytes(dayFile(c, today).toPath());
+        File currentProbe = new File(MindBall.dir(c), today + "-12345.probe"), expiredProbe = new File(MindBall.dir(c), ago(31) + "-67890.probe");
+        Files.write(currentProbe.toPath(), original); Files.write(expiredProbe.toPath(), original);
+        MindBall.purge(c);
+        assertFalse(currentProbe.exists()); assertFalse(expiredProbe.exists());
+        assertArrayEquals(original, Files.readAllBytes(dayFile(c, today).toPath()));
+    }
+    @Test public void sharedProviderFailuresStillStopRequestsToOtherDates() throws Exception {
+        Context c = context(); File old = audio(c, ago(1), 12), healthy = audio(c, MindBall.today(), 1);
+        Requests unavailable = new Requests() {
+            @Override public String transcribe(File file, String key) throws IOException, JSONException {
+                super.transcribe(file, key); throw new MindBall.HttpError(401);
+            }
+        };
+        MindBall.processLocal(c, true, round(), unavailable);
+        assertEquals(List.of(old), unavailable.transcriptions); assertTrue(old.exists()); assertTrue(healthy.exists());
+        append(c, MindBall.today(), 12, "synthetic today"); append(c, ago(7), 12, "synthetic history");
+        Requests noSummaryCredit = new Requests() {
+            @Override public String key(String name) { return name.equals(MindBall.KEY_ASR) ? null : super.key(name); }
+            @Override public JSONObject summarize(String d, JSONArray segments, String key) throws IOException, JSONException {
+                super.summarize(d, segments, key); throw new MindBall.HttpError(402);
+            }
+        };
+        MindBall.processLocal(c, true, round(), noSummaryCredit);
+        assertEquals(List.of(MindBall.today()), noSummaryCredit.days);
+        assertEquals(1, MindBall.pendingSummarySegments(MindBall.day(c, ago(7))));
     }
     @Test public void clearingDuringTranscriptionOrSummaryRejectsLateResponse() throws Exception {
         Context c = context(); String day = MindBall.today();

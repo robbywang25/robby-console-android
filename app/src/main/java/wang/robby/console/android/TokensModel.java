@@ -369,20 +369,19 @@ final class TokensModel {
     /** A cached Codex board still has to age its source and window readings between requests. */
     static String boardStatus(JSONObject account, long now) {
         if (!"codex".equals(account.opt("product"))) return account.optString("status");
-        String status = effectiveStatus(account, now);
-        if ("connected".equals(status) && !recent(account.opt("sourceCollectedAt"), now)) return "stale";
-        return status;
+        return effectiveStatus(account, now);
     }
     private static boolean recent(Object timestamp, long now) {
         long seen = at(timestamp);
         return seen >= 0 && now - seen <= 120_000L && seen <= now + 60_000L;
     }
-    /** The web's statusOf: a connected reading older than two minutes, or past a reset, is 待更新. */
+    /** Shared board/detail freshness: Codex also needs a recent source reading, independently of collection success. */
     static String effectiveStatus(JSONObject a, long now) {
         String s = String.valueOf(a.opt("status"));
         if (!List.of("connected", "stale", "needs_auth", "unavailable", "not_configured").contains(s)) return "unavailable";
         if (!s.equals("connected")) return s;
         if (!recent(a.opt("lastSuccessAt"), now)) return "stale";
+        if ("codex".equals(a.opt("product")) && !recent(a.opt("sourceCollectedAt"), now)) return "stale";
         for (JSONObject w : windows(a)) {
             if ("codex".equals(a.opt("product")) && "reserve".equals(w.opt("quotaGroup"))) continue;
             long reset = at(w.opt("resetsAt"));

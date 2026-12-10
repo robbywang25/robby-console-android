@@ -15,6 +15,7 @@ public final class TokenForecastTest {
         JSONObject a = new JSONObject()
             .put("id", "codex-1").put("product", "codex").put("status", "connected")
             .put("lastSuccessAt", Instant.ofEpochMilli(NOW - 30_000L).toString())
+            .put("sourceCollectedAt", Instant.ofEpochMilli(NOW - 30_000L).toString())
             .put("burnRatePerHour", 5.5)
             .put("etaMinutesLeft", 90)
             .put("etaAt", Instant.ofEpochMilli(NOW + 90 * 60_000L).toString())
