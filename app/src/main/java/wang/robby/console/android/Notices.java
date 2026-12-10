@@ -182,6 +182,10 @@ final class Notices {
         return out;
     }
 
+    static final class InvalidMarketResponse extends IllegalArgumentException {
+        InvalidMarketResponse() { super("行情数据格式不兼容"); }
+    }
+
     /**
      * 行情波动 for each 关注行情 asset: the quote now against the highest and lowest price of the last {@code marketDays}
      * days (history's daily closes from that many local days back, plus the quote). A rise from the low or a fall from
@@ -190,7 +194,10 @@ final class Notices {
      */
     static List<Notice> market(JSONObject market, State state, Settings s, long now, ZoneId zone) {
         List<Notice> out = new ArrayList<>(); if (!s.has(MARKET)) return out;
-        JSONObject history = market.optJSONObject("history"); JSONArray series = history == null ? null : history.optJSONArray("series"); if (series == null) return out;
+        JSONObject history = market == null ? null : market.optJSONObject("history");
+        JSONArray series = history == null ? null : history.optJSONArray("series");
+        // An empty array is a valid read; an absent/wrong-shaped history must not advance the caller's throttle.
+        if (series == null) throw new InvalidMarketResponse();
         Map<String, JSONObject> quotes = new HashMap<>(); JSONArray list = market.optJSONArray("watchlist");
         if (list != null) for (int i = 0; i < list.length() && i < 60; i++) { JSONObject q = list.optJSONObject(i); if (q != null) quotes.put(q.optString("symbol", ""), q); }
         Set<String> missing = new HashSet<>(); JSONArray gone = history.optJSONArray("unavailableSymbols"); if (gone != null) for (int i = 0; i < gone.length(); i++) missing.add(gone.optString(i));

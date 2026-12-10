@@ -61,7 +61,7 @@ public final class NewFeaturesContractTest {
         assertEquals(List.of("repo", "branch"), PromptCheatsheetPage.extractVariables("Audit {{repo}} on {{ branch }} and {{repo}}"));
         assertEquals("Audit god on main and god", PromptCheatsheetPage.fillVariables("Audit {{repo}} on {{ branch }} and {{repo}}", Map.of("repo", "god", "branch", "main")));
 
-        TokenDeviceActivity.Model devs = TokenDeviceActivity.parse(new JSONObject()
+        TokenDeviceProjection.Model devs = TokenDeviceProjection.parse(new JSONObject()
             .put("schemaVersion", 1)
             .put("summary", new JSONObject().put("accounts", 1).put("readyAccounts", 1).put("onlineDevices", 1).put("workingAgents", 1).put("workingSessions", 2))
             .put("byAccount", new JSONObject().put("codex-1", new JSONObject().put("status", "ready").put("devices", new JSONArray()))));
