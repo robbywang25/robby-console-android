@@ -183,9 +183,9 @@ final class MiioLight {
             byte[] in = new byte[4096];
             for (int t = 0; t < TRIES; t++) {
                 try {
-                    socket.send(new DatagramPacket(out, out.length, address, PORT)); long deadline = System.currentTimeMillis() + TIMEOUT_MS;
-                    for (long left = TIMEOUT_MS; left > 0; left = deadline - System.currentTimeMillis()) {
-                        socket.setSoTimeout((int) left); DatagramPacket r = new DatagramPacket(in, in.length); socket.receive(r);
+                    socket.send(new DatagramPacket(out, out.length, address, PORT)); MiioLightDeadline deadline = new MiioLightDeadline(TIMEOUT_MS, System.nanoTime());
+                    for (int left = deadline.remainingMillis(System.nanoTime()); left > 0; left = deadline.remainingMillis(System.nanoTime())) {
+                        socket.setSoTimeout(left); DatagramPacket r = new DatagramPacket(in, in.length); socket.receive(r);
                         byte[] got = Arrays.copyOf(in, r.getLength()); if (r.getAddress().equals(address) && match.test(got)) return got;
                     }
                 } catch (SocketTimeoutException e) { /* one more try */ } catch (IOException e) { throw new LightException("这台手机现在连不上局域网：" + e.getMessage()); }

@@ -70,10 +70,11 @@ final class MiioLightPage {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = t.dp(12);
         if (!configured(ctx)) { Button setup = t.button("设置这盏灯", () -> setup(ctx, t)); t.button(setup, true); c.addView(setup, lp); return; }
         if (s == null) { if (error != null) { Button retry = t.button("重试", () -> load(ctx)); retry.setEnabled(!busy); c.addView(retry, lp); } return; }
-        Button power = t.button(s.on ? "关灯" : "开灯", () -> set(ctx, 1, !s.on)); t.button(power, !s.on); power.setEnabled(!busy); c.addView(power, lp);
+        Button power = t.button(s.on ? "关灯" : "开灯", () -> set(ctx, 1, !s.on)); t.button(power, !s.on); power.setEnabled(MiioLightControlPolicy.canWrite(true, busy, error)); c.addView(power, lp);
         MiioLight.Layout l = reading.layout;
-        slider(ctx, t, c, "亮度", s.brightness, 1, 100, "%", s.on && !busy, v -> set(ctx, l.brightness, v));
-        slider(ctx, t, c, "色温", s.ct, l.minCt, l.maxCt, "K", s.on && !busy, v -> set(ctx, l.ct, v));
+        boolean adjustable = MiioLightControlPolicy.canAdjust(true, s.on, busy, error);
+        slider(ctx, t, c, "亮度", s.brightness, 1, 100, "%", adjustable, v -> set(ctx, l.brightness, v));
+        slider(ctx, t, c, "色温", s.ct, l.minCt, l.maxCt, "K", adjustable, v -> set(ctx, l.ct, v));
     }
 
     private static void slider(Context ctx, ConsoleTheme t, LinearLayout card, String label, int value, int min, int max, String unit, boolean enabled, java.util.function.IntConsumer commit) {
@@ -180,6 +181,8 @@ final class MiioLightPage {
         });
     }
     private static void set(Context ctx, int piid, Object value) {
+        // A delayed slider callback can outlive its view; recheck before sending as well as disabling the controls.
+        if (!MiioLightControlPolicy.canWrite(reading != null, busy, error)) return;
         if (fixture()) {
             MiioLight.State s = reading.state; MiioLight.Layout l = reading.layout;
             MiioLight.State next = piid == 1 ? new MiioLight.State((Boolean) value, s.brightness, s.ct) : piid == l.brightness ? new MiioLight.State(s.on, (Integer) value, s.ct) : new MiioLight.State(s.on, s.brightness, (Integer) value);
