@@ -534,7 +534,8 @@ final class TokensModel {
             } catch (NumberFormatException | ArithmeticException ignored) { /* Unknown count. */ }
         }
         long seen = data == null ? -1 : at(data.opt("detailsAt"));
-        if (reported && available != null) notes.add("你确认有 " + available + " 张，待自动核验" + (seen >= 0 ? "（" + DateTimeFormatter.ofPattern("MM/dd").format(Instant.ofEpochMilli(seen).atZone(zone)) + "）" : ""));
+        // A user-reported count stays its own branch even when the number is missing, so it never reads as web-verified.
+        if (reported) notes.add((available != null ? "你确认有 " + available + " 张，待自动核验" : "你确认的重置卡待自动核验") + (seen >= 0 ? "（" + DateTimeFormatter.ofPattern("MM/dd").format(Instant.ofEpochMilli(seen).atZone(zone)) + "）" : ""));
         else if (web && seen >= 0) notes.add("官网核验：" + longTime(seen, zone));
         if (data != null && data.opt("applicable") instanceof Number) notes.add((web ? "核验时" : "当前") + "可使用 " + ((Number) data.opt("applicable")).intValue() + " 张");
         if (data == null) notes.add("重置卡明细暂未读取");

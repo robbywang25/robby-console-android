@@ -375,7 +375,8 @@ public final class TokensModelTest {
             data.remove("available");
             if (!keepDetails) data.remove("cards");
             TokensModel.Cards observed = TokensModel.cards(owner, SHANGHAI, T);
-            assertEquals(keepDetails ? java.util.List.of() : java.util.List.of("重置卡数量未提供"), observed.notes);
+            // An owner report without a count still reads as awaiting verification, never as web-verified.
+            assertEquals(keepDetails ? java.util.List.of("你确认的重置卡待自动核验（10/15）") : java.util.List.of("你确认的重置卡待自动核验（10/15）", "重置卡数量未提供"), observed.notes);
             assertEquals(keepDetails ? 1 : 0, observed.items.size());
             assertNull(observed.pending);
         }
