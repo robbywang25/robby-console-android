@@ -65,11 +65,16 @@ final class StatusPage {
     }
     /** Answer-first headline: problems outrank unchecked items, and only a fully checked, clean round is "符合预期". */
     static String verdict(int problems, int unchecked) {
-        if (problems > 0) return problems + " 项需要关注";
-        if (unchecked > 0) return unchecked + " 项尚未检测";
-        return "全部符合预期";
+        return verdict(problems, unchecked, false);
     }
-    static int verdictTone(int problems, int bad, int unchecked) { return bad > 0 ? BAD : problems > 0 ? WARN : unchecked > 0 ? NONE : OK; }
+    static String verdict(int problems, int unchecked, boolean truncated) {
+        String gap = truncated ? " · 清单未完整显示" : "";
+        if (problems > 0) return problems + " 项需要关注" + gap;
+        if (unchecked > 0) return unchecked + " 项尚未检测" + gap;
+        return truncated ? "清单未完整显示" : "全部符合预期";
+    }
+    static int verdictTone(int problems, int bad, int unchecked) { return verdictTone(problems, bad, unchecked, false); }
+    static int verdictTone(int problems, int bad, int unchecked, boolean truncated) { return bad > 0 ? BAD : problems > 0 || truncated ? WARN : unchecked > 0 ? NONE : OK; }
     /** Caption under one summary figure, e.g. "1 项异常" or "全部符合预期". Negative or inconsistent counts read as unknown. */
     static String figureCaption(int online, int known, int total) {
         if (online < 0 || known < online || total < known) return "计数未知";

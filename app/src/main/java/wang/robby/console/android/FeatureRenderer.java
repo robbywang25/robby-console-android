@@ -333,13 +333,26 @@ public final class FeatureRenderer {
             if (down.signum() > 0) u.pill(chips, down + " 项未在线", u.theme.danger);
             if (unknown.signum() > 0) u.pill(chips, unknown + " 项状态未知", u.theme.warning);
         } else u.pill(chips, "服务状态未知", u.theme.faint);
-        JSONArray notices = arr(p, "notices");
-        u.pill(chips, notices.length() == 0 ? "暂无提醒" : notices.length() + " 条提醒", notices.length() == 0 ? u.theme.success : u.theme.warning);
+        JSONArray notices = p.optJSONArray("notices");
+        u.pill(chips, overviewNoticeText(p), u.tone(overviewNoticeTone(p)));
         String[] fresh = u.fresh(p, 600); u.pill(chips, fresh[0], fresh[1].equals("ok") ? u.theme.success : fresh[1].equals("warn") ? u.theme.warning : u.theme.faint);
-        if (notices.length() == 0) return;
+        if (notices == null || notices.length() == 0) return;
         LinearLayout list = u.card("待办提醒");
         for (int i = 0; i < limit(u, notices); i++) { JSONObject n = notices.optJSONObject(i); if (n == null) continue;
             String level = state(n, "severity"); u.notice(list, s(n, "title"), s(n, "detail"), "级别 " + level + (n.has("expiresAt") ? " · 到期 " + date(n, "expiresAt") : ""), level); }
+    }
+    /** Only a real empty array proves that there are no reminders. */
+    static String overviewNoticeText(JSONObject p) {
+        JSONArray notices = p.optJSONArray("notices");
+        if (notices == null) return "提醒暂不可读";
+        return notices.length() == 0 ? "暂无提醒" : notices.length() + " 条提醒";
+    }
+    static int overviewNoticeTone(JSONObject p) {
+        JSONArray notices = p.optJSONArray("notices");
+        return notices == null ? StatusPage.NONE : notices.length() == 0 ? StatusPage.OK : StatusPage.WARN;
+    }
+    static boolean statusListTruncated(JSONObject p) {
+        return arr(p, "sites").length() > MAX_ROWS || arr(p, "upstreams").length() > MAX_ROWS;
     }
     /** Mirrors the infrastructure web page: instance and running counts with the monthly cost first, then instances. */
     private static void infrastructure(UI u, JSONObject p) {
@@ -1244,8 +1257,9 @@ public final class FeatureRenderer {
         /** Answer-first header of 运行状态: verdict, probe time and whether every source answered. */
         LinearLayout statusHero(JSONObject p,int problems,int bad,int unchecked){
             LinearLayout c=theme.card(root);c.setPadding(dp(18),dp(16),dp(18),dp(14));
-            LinearLayout top=new LinearLayout(context);top.setGravity(Gravity.CENTER_VERTICAL);View dot=theme.dot(tone(StatusPage.verdictTone(problems,bad,unchecked)),10);((LinearLayout.LayoutParams)dot.getLayoutParams()).rightMargin=dp(10);top.addView(dot);
-            TextView v=text(StatusPage.verdict(problems,unchecked),22,true);v.setAccessibilityHeading(true);top.addView(v,new LinearLayout.LayoutParams(0,-2,1));c.addView(top);
+            boolean truncated=statusListTruncated(p);
+            LinearLayout top=new LinearLayout(context);top.setGravity(Gravity.CENTER_VERTICAL);View dot=theme.dot(tone(StatusPage.verdictTone(problems,bad,unchecked,truncated)),10);((LinearLayout.LayoutParams)dot.getLayoutParams()).rightMargin=dp(10);top.addView(dot);
+            TextView v=text(StatusPage.verdict(problems,unchecked,truncated),22,true);v.setAccessibilityHeading(true);top.addView(v,new LinearLayout.LayoutParams(0,-2,1));c.addView(top);
             TextView w=text("检测于 "+date(p,"generatedAt")+(Boolean.TRUE.equals(p.opt("cacheHit"))?" · 缓存结果":"")+" · 停留时每 "+RefreshPace.STATUS_MS/1000+" 秒自动刷新",12,false);w.setTextColor(theme.faint);w.setPadding(0,dp(6),0,0);c.addView(w);
             LinearLayout chips=new LinearLayout(context);chips.setPadding(0,dp(10),0,0);boolean partial=Boolean.TRUE.equals(p.opt("partial"));chip(chips,partial?"部分来源降级":"数据源正常",partial?theme.warning:theme.success);c.addView(chips);
             return c;
