@@ -11,8 +11,10 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import org.json.JSONObject;
 import java.time.ZoneId;
+import java.util.function.Consumer;
 
 /**
  * The full-screen page of a Tibo 重置提醒, shown over the lock screen like an alarm. Only the public post is shown.
@@ -31,8 +33,8 @@ public final class TiboAlarmActivity extends Activity {
     private void show(Intent intent) {
         try { alert = TiboAlert.from(new JSONObject(intent.getStringExtra("alert"))); } catch (Exception e) { alert = null; }
         if (alert == null) { finish(); return; }
-        // 查看原帖 from the notification: acknowledge, then open the post.
-        if (TiboChallenge.official(intent.getStringExtra("open")) != null) { openPost(); return; }
+        // Render the reminder first so a failed notification launch leaves its actions available.
+        boolean openRequested = TiboChallenge.official(intent.getStringExtra("open")) != null;
         boolean test = intent.getBooleanExtra("test", false); ConsoleTheme theme = new ConsoleTheme(this); long now = System.currentTimeMillis();
         getWindow().getDecorView().setBackground(theme.backdrop());
         LinearLayout page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL); page.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -53,11 +55,21 @@ public final class TiboAlarmActivity extends Activity {
         page.addView(theme.button("打开 28 天挑战", () -> { TiboWatch.ack(this); startActivity(new Intent(this, MainActivity.class).putExtra(TiboWatch.EXTRA_OPEN, "tibo").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)); finish(); }), third);
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.addView(page); setContentView(scroll);
         ok.requestFocus(); ok.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        if (openRequested) openPost();
     }
     private void openPost() {
-        TiboWatch.ack(this);
-        String url = alert == null ? null : TiboChallenge.official(alert.url);
-        if (url != null && !url.endsWith("/0000000000000000000")) try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (RuntimeException ignored) { }
-        finish();
+        openPost(alert == null ? null : alert.url,
+            url -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)),
+            () -> TiboWatch.ack(this), this::finish,
+            () -> Toast.makeText(this, "原帖暂时打不开，请重试或打开 28 天挑战。", Toast.LENGTH_SHORT).show());
+    }
+    /** Acknowledge only after the system accepts the launch; failures leave the reminder available for retry. */
+    static void openPost(String rawUrl, Consumer<String> launch, Runnable acknowledge, Runnable close, Runnable unavailable) {
+        String url = TiboChallenge.official(rawUrl);
+        if (url == null || url.endsWith("/0000000000000000000")) { unavailable.run(); return; }
+        try { launch.accept(url); }
+        catch (RuntimeException refused) { unavailable.run(); return; }
+        acknowledge.run();
+        close.run();
     }
 }

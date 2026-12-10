@@ -52,6 +52,33 @@ public final class DeepSeekModelsTest {
         assertEquals("支持", value(rows, "图片输入"));
         assertEquals("1,000,000 Token", value(rows, "本站上下文上限"));
     }
+    @Test public void invalidMonthsAreUnknown() {
+        for (String date : new String[]{"2026-99-99", "2026-00-15", "2026-13-01T06:15:00.000Z"})
+            assertEquals(date, "未知", DeepSeekModels.day(date));
+    }
+    @Test public void impossibleDaysAreUnknown() {
+        for (String date : new String[]{"2026-01-00", "2026-01-32", "2026-04-31T06:15:00.000Z"})
+            assertEquals(date, "未知", DeepSeekModels.day(date));
+    }
+    @Test public void february29RequiresALeapYear() {
+        assertEquals("未知", DeepSeekModels.day("2026-02-29"));
+        assertEquals("未知", DeepSeekModels.day("2100-02-29T06:15:00.000Z"));
+        assertEquals("2024-02-29", DeepSeekModels.day("2024-02-29"));
+        assertEquals("2000-02-29", DeepSeekModels.day("2000-02-29T06:15:00.000Z"));
+    }
+    @Test public void validDatesKeepTheirDisplayAndMissingDatesStayUnknown() {
+        assertEquals("2026-12-31", DeepSeekModels.day("2026-12-31"));
+        assertEquals("2026-10-15", DeepSeekModels.day("2026-10-15T06:15:00.000Z"));
+        for (Object date : new Object[]{null, JSONObject.NULL, "", "2026-1-01", "not a date", 20261015})
+            assertEquals(String.valueOf(date), "未知", DeepSeekModels.day(date));
+    }
+    @Test public void invalidPolicyDatesAreDisplayedAsUnknown() throws Exception {
+        JSONObject m = model(true, FLASH, POLICY, true);
+        m.getJSONObject("policy").put("verifiedAt", "2026-99-99T06:15:00.000Z").put("expiresAt", "2026-02-29");
+        List<String> rows = DeepSeekModels.policyRows(m);
+        assertEquals("未知", value(rows, "价格核对日期"));
+        assertEquals("未知", value(rows, "价格有效至"));
+    }
     @Test public void anUnpricedModelIsPendingNeverFree() throws Exception {
         JSONObject m = model(true, "{\"id\":\"new-model\",\"object\":\"model\",\"owned_by\":\"deepseek\"}", null, false);
         assertEquals("待核验", DeepSeekModels.state(m));
