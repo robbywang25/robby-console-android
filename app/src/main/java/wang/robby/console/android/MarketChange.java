@@ -11,18 +11,21 @@ import java.util.Locale;
  * The arrow carries the direction too, so it does not rest on colour alone.
  */
 final class MarketChange {
+    // Includes the direction arrow, space and percent sign; keep market rows compact.
+    private static final int MAX_TEXT_LENGTH = 12;
     private MarketChange() {}
     /** -1, 0 or 1; 0 also when the value is missing or not a finite number. */
     static int direction(JSONObject p, String key) {
         Object v = p.opt(key); if (!(v instanceof Number)) return 0; double d = ((Number) v).doubleValue();
         return !Double.isFinite(d) || Math.abs(d) < 0.005 ? 0 : d > 0 ? 1 : -1;
     }
-    /** "▲ 1.23%", "▼ 0.45%", "0.00%", or null when the value is missing. */
+    /** "▲ 1.23%", "▼ 0.45%", "0.00%", or null when missing or too long to display. */
     static String text(JSONObject p, String key) {
         Object v = p.opt(key); if (!(v instanceof Number) || !Double.isFinite(((Number) v).doubleValue())) return null;
         double d = ((Number) v).doubleValue(); int dir = direction(p, key);
         String n = String.format(Locale.ROOT, "%.2f%%", Math.abs(d));
-        return dir > 0 ? "▲ " + n : dir < 0 ? "▼ " + n : n;
+        String text = dir > 0 ? "▲ " + n : dir < 0 ? "▼ " + n : n;
+        return text.length() <= MAX_TEXT_LENGTH ? text : null;
     }
     static int color(int direction, ConsoleTheme t) { return direction > 0 ? t.danger : direction < 0 ? t.success : t.muted; }
     /** Appends "label value" with the value coloured; nothing when the value is missing. */
