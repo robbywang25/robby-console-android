@@ -22,6 +22,7 @@ public final class LoginLifecycleHarness implements AuthCoordinator.Backend {
     public void callback() { coordinator.callbackValue("https://example.test/callback?code=synthetic"); }
     public long beginAuthorization() { return ++generation; }
     public String authorizationUrl(long reservation) { return "https://example.test/authorize"; }
+    public String federatedUrl(long reservation, String provider) { return "https://example.test/federated/" + provider; }
     public void callback(String uri) throws Exception { complete(); }
     public Runnable clearLocal() { loggedIn = false; return () -> { }; }
     public AuthSession.DeviceGrant startDevice(long reservation) throws Exception {

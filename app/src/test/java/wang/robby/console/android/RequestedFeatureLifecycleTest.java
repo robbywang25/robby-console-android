@@ -5,118 +5,120 @@ import static org.junit.Assert.*;
 import wang.robby.console.android.auth.AuthCoordinator;
 import wang.robby.console.android.auth.LoginLifecycleHarness;
 
-/** Exercise actual detach/attach and worker delivery, never call onAuthError by hand. */
+/** Real coordinator queues and attach/detach, with synthetic login results and injected time. */
 public final class RequestedFeatureLifecycleTest {
+    private enum Path { DEVICE, NATIVE_PASSKEY, WEB_AUTH_TAB, EXTERNAL_BROWSER, GOOGLE }
+
     private static final class Owner implements AuthCoordinator.Listener {
         final LoginLifecycleHarness auth;
-        final RequestedFeature route = new RequestedFeature();
-        String opened, pendingAfterState;
-        int errors, changes;
-        Owner(LoginLifecycleHarness auth) { this.auth = auth; }
+        final RequestedFeature route;
+        String opened;
+        int opens, errors;
+        Owner(LoginLifecycleHarness auth, RequestedFeatureFixture saved) { this.auth = auth; route = saved.route(); }
         public void onAuthChanged() {
-            changes++;
-            String next = route.take(auth.loggedIn, auth.coordinator.loginAttempt());
-            if (next != null) opened = next;
-            pendingAfterState = route.pending();
+            String next = route.take(auth.loggedIn);
+            if (next != null) { opened = next; opens++; }
         }
         public void onAuthorizationReady(String url) { }
-        public void onAuthError(String message) { errors++; route.clear(); }
-        void begin(boolean device) {
-            route.beginLogin(device ? auth.coordinator.loginWithDevice() : auth.coordinator.login());
+        public void onAuthError(String message) { errors++; }
+        void start(Path path) {
+            if (path == Path.DEVICE) auth.coordinator.loginWithDevice();
+            else auth.coordinator.login(path == Path.GOOGLE ? "google" : null);
+            auth.drain();
+        }
+        void complete(Path path) {
+            if (path == Path.DEVICE) auth.poll(); else { auth.callback(); auth.drain(); }
         }
     }
 
-    @Test public void detachedDeviceFailureInvalidatesDestinationFromReplayedState() {
-        for (String failure : new String[]{"已拒绝设备登录。", "设备登录已过期，请重新开始。", "Synthetic network failure"}) {
-            LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth);
-            auth.coordinator.attach(owner); auth.drain();
-            owner.route.request("tokens", false, auth.coordinator.loginAttempt()); owner.begin(true); auth.drain();
-            int changes = owner.changes;
-            auth.coordinator.detach(owner); auth.failure = failure; auth.poll();
-            assertEquals("no state or error callback while detached", changes, owner.changes);
-            assertEquals(0, owner.errors);
-            auth.coordinator.attach(owner); auth.drain();
-            assertNull("replayed state must invalidate the failed attempt before error UI", owner.pendingAfterState);
-            assertNull(owner.route.pending());
+    @Test public void everyLoginPathOpensTheTargetOnceOnSuccess() {
+        for (Path path : Path.values()) {
+            RequestedFeatureFixture saved = new RequestedFeatureFixture();
+            LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth, saved);
+            owner.route.request("tokens", false); auth.coordinator.attach(owner); owner.start(path);
+            assertNull(owner.opened); owner.complete(path);
+            assertEquals(path.name(), "tokens", owner.opened); assertTrue(saved.disk.isEmpty());
+            auth.coordinator.attach(owner); auth.drain(); assertEquals(1, owner.opens);
         }
     }
 
-    @Test public void detachedTokenExchangeFailureInvalidatesDestinationFromReplayedState() {
-        LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth);
-        auth.coordinator.attach(owner); auth.drain();
-        owner.route.request("tokens", false, auth.coordinator.loginAttempt()); owner.begin(false); auth.drain();
-        // Auth Tab RESULT_OK queues token exchange; then onPause detaches before it completes.
-        auth.callback(); auth.coordinator.detach(owner); auth.failure = "Synthetic exchange failure"; auth.drain();
-        assertEquals(0, owner.errors);
-        auth.coordinator.attach(owner); auth.drain();
-        assertNull("terminal state must suffice even without an error callback", owner.pendingAfterState);
-    }
-
-    @Test public void startingAnotherLoginBeforeAttachDiscardsFailedDeviceOrTokenTarget() {
-        for (boolean device : new boolean[]{false, true}) {
-            LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth);
-            auth.coordinator.attach(owner); auth.drain();
-            owner.route.request("tokens", false, auth.coordinator.loginAttempt()); owner.begin(device); auth.drain();
-            auth.coordinator.detach(owner); auth.failure = "Synthetic failure";
-            if (device) auth.poll(); else { auth.callback(); auth.drain(); }
-            owner.begin(true); // Clears the coordinator's old error before attach can replay it.
-            assertNull("a new attempt must drop the previous destination immediately", owner.route.pending());
-            auth.failure = null; auth.drain(); auth.poll();
-            auth.coordinator.attach(owner); auth.drain();
-            assertTrue(auth.loggedIn); assertNull(owner.opened); assertEquals(0, owner.errors);
+    @Test public void everyLoginPathCanBeCancelledAndRetriedWithinTheOriginalWindow() {
+        for (Path path : Path.values()) {
+            RequestedFeatureFixture saved = new RequestedFeatureFixture();
+            LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth, saved);
+            owner.route.request("tokens", false); auth.coordinator.attach(owner); owner.start(path);
+            if (path == Path.DEVICE) auth.coordinator.cancelDeviceLogin();
+            // Passkey sheets and browser cancellation have no successful callback.
+            auth.drain(); saved.now += 60_000;
+            owner.start(path); owner.complete(path);
+            assertEquals(path.name(), "tokens", owner.opened); assertEquals(1, owner.opens);
         }
     }
 
-    @Test public void unrelatedSuccessfulAttemptCannotConsumeThePreviousTarget() {
-        LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth);
-        owner.route.request("tokens", false, auth.coordinator.loginAttempt()); owner.begin(false); auth.drain();
-        auth.coordinator.loginWithDevice(); // Another entry point starts a new attempt while detached.
-        auth.drain(); auth.poll(); auth.coordinator.attach(owner); auth.drain();
-        assertTrue(auth.loggedIn);
-        assertNull("only the attempt bound to the target may open it", owner.opened);
-        assertNull(owner.route.pending());
-    }
-
-    @Test public void detachedCancellationInvalidatesDestinationWithoutAnyErrorCallback() {
-        LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth);
-        auth.coordinator.attach(owner); auth.drain();
-        owner.route.request("tokens", false, null); owner.begin(true); auth.drain();
-        auth.coordinator.detach(owner); auth.coordinator.cancelDeviceLogin(); auth.poll(); auth.drain();
-        auth.coordinator.attach(owner); auth.drain();
-        assertNull(owner.route.pending()); assertEquals(0, owner.errors);
-        owner.begin(true); auth.drain(); auth.poll(); assertNull(owner.opened);
-    }
-
-    @Test public void failedAttemptRemainsInvalidAfterItsErrorWasAlreadyConsumed() {
-        LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth);
-        owner.route.request("tokens", false, null); owner.begin(true); auth.drain();
-        // Keep the saved Activity state from before the failure, as during recreation.
-        String pending = owner.route.pending(), attemptId = owner.route.attemptId();
-        auth.coordinator.attach(owner); auth.drain(); auth.failure = "已拒绝设备登录。"; auth.poll();
-        assertEquals(1, owner.errors); auth.coordinator.detach(owner);
-        Owner recreated = new Owner(auth); recreated.route.restore(pending, attemptId);
-        auth.coordinator.attach(recreated); auth.drain();
-        assertEquals("error UI is one-shot", 0, recreated.errors);
-        assertNull("terminal attempt state must survive error consumption", recreated.route.pending());
-    }
-
-    @Test public void sameAttemptSuccessInBackgroundOpensExactlyOnceAfterAttach() {
-        for (boolean device : new boolean[]{false, true}) {
-            LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth);
-            auth.coordinator.attach(owner); auth.drain();
-            owner.route.request("tokens", false, auth.coordinator.loginAttempt()); owner.begin(device); auth.drain();
-            String attemptId = owner.route.attemptId();
-            assertEquals(attemptId, auth.coordinator.loginAttempt().id);
-            assertFalse(auth.coordinator.loginAttempt().finished);
-            auth.coordinator.detach(owner);
-            if (device) auth.poll(); else { auth.callback(); auth.drain(); }
-            assertEquals(attemptId, auth.coordinator.loginAttempt().id);
-            assertTrue(auth.coordinator.loginAttempt().succeeded);
-            assertNull(owner.opened);
-            auth.coordinator.attach(owner); auth.drain(); assertEquals("tokens", owner.opened);
-            owner.opened = null;
-            auth.coordinator.detach(owner); auth.coordinator.attach(owner); auth.drain();
-            assertNull(owner.opened); assertNull(owner.route.pending());
+    @Test public void newShortcutAfterCancellationIsIndependentOfTheAbandonedLogin() {
+        for (Path path : Path.values()) {
+            RequestedFeatureFixture saved = new RequestedFeatureFixture();
+            LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth, saved);
+            owner.start(path);
+            if (path == Path.DEVICE) auth.coordinator.cancelDeviceLogin();
+            auth.drain(); owner.route.request("tibo", false);
+            auth.coordinator.attach(owner); owner.start(path); owner.complete(path);
+            assertEquals(path.name(), "tibo", owner.opened); assertEquals(1, owner.opens);
         }
+    }
+
+    @Test public void nativeFailureCanFallBackToWebAndAuthTabCanFallBackToBrowser() {
+        for (Path path : new Path[]{Path.NATIVE_PASSKEY, Path.WEB_AUTH_TAB, Path.GOOGLE}) {
+            RequestedFeatureFixture saved = new RequestedFeatureFixture();
+            LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth, saved);
+            owner.route.request("tokens", false); auth.coordinator.attach(owner); owner.start(path);
+            owner.start(path == Path.NATIVE_PASSKEY ? Path.WEB_AUTH_TAB : Path.EXTERNAL_BROWSER);
+            owner.complete(Path.EXTERNAL_BROWSER);
+            assertEquals("tokens", owner.opened); assertEquals(1, owner.opens);
+        }
+    }
+
+    @Test public void everyLoginPathCanCompleteWhileDetachedAndOpenOnResume() {
+        for (Path path : Path.values()) {
+            RequestedFeatureFixture saved = new RequestedFeatureFixture();
+            LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth, saved);
+            owner.route.request("tokens", false); auth.coordinator.attach(owner); owner.start(path);
+            auth.coordinator.detach(owner); owner.complete(path);
+            assertTrue(auth.loggedIn); assertNull(owner.opened); assertFalse(saved.disk.isEmpty());
+            auth.coordinator.attach(owner); auth.drain();
+            assertEquals(path.name(), "tokens", owner.opened); assertEquals(1, owner.opens);
+        }
+    }
+
+    @Test public void everyLoginPathLeavesFailuresForExpiryWithoutRenewingTheTimestamp() {
+        for (Path path : Path.values()) {
+            RequestedFeatureFixture saved = new RequestedFeatureFixture();
+            LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth, saved);
+            owner.route.request("tokens", false); auth.coordinator.attach(owner); owner.start(path);
+            auth.failure = "Synthetic failure"; owner.complete(path);
+            assertEquals(1, owner.errors); assertFalse(saved.disk.isEmpty());
+            saved.now += RequestedFeature.MAX_AGE + 1;
+            auth.failure = null; owner.start(path); owner.complete(path);
+            assertTrue(auth.loggedIn); assertNull(owner.opened); assertTrue(saved.disk.isEmpty());
+        }
+    }
+
+    @Test public void explicitLogoutClearsThePersistentTargetBeforeAnyLaterLogin() {
+        RequestedFeatureFixture saved = new RequestedFeatureFixture();
+        LoginLifecycleHarness auth = new LoginLifecycleHarness(); Owner owner = new Owner(auth, saved);
+        owner.route.request("tokens", false); owner.start(Path.EXTERNAL_BROWSER);
+        owner.route.clear(); auth.coordinator.logout(); auth.drain();
+        Owner recreated = new Owner(auth, saved); auth.coordinator.attach(recreated);
+        recreated.start(Path.DEVICE); recreated.complete(Path.DEVICE);
+        assertTrue(auth.loggedIn); assertNull(recreated.opened); assertTrue(saved.disk.isEmpty());
+    }
+
+    @Test public void appLinkInANewProcessUsesThePersistedTargetWithoutAnOldCoordinator() {
+        RequestedFeatureFixture saved = new RequestedFeatureFixture();
+        LoginLifecycleHarness old = new LoginLifecycleHarness(); Owner first = new Owner(old, saved);
+        first.route.request("tokens", false); first.start(Path.EXTERNAL_BROWSER);
+        LoginLifecycleHarness fresh = new LoginLifecycleHarness(); Owner recreated = new Owner(fresh, saved);
+        fresh.coordinator.attach(recreated); recreated.complete(Path.EXTERNAL_BROWSER);
+        assertEquals("tokens", recreated.opened); assertTrue(saved.disk.isEmpty());
     }
 }

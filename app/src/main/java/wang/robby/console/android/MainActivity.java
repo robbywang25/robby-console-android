@@ -134,7 +134,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
     private volatile int generation=0; private boolean resumed=false;
     private final Map<String,JSONObject> snapshots=new HashMap<>();
     private final NavigationMemory navigation=new NavigationMemory();
-    private final RequestedFeature requestedFeature=new RequestedFeature();
+    private RequestedFeature requestedFeature;
     private PullScrollView scroll; private String displayedRoute; private boolean viewportReady;
     private void saveViewport(){if(viewportReady&&scroll!=null)navigation.rememberOffset(displayedRoute,scroll.getScrollY());}
     private String routeKey(){return group+"/"+selectedId+"/"+project+"/"+ledgerPages.size();}
@@ -151,26 +151,30 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
     }
     private void switchTab(String next){
         if(group.equals(next))return;
+        clearRequestedOnNavigation();
         saveViewport();NavigationMemory.Destination target=navigation.switchTo(group,next,new NavigationMemory.Destination(selectedId,project,ledgerCursor,ledgerPages));
         group=next;selectedId=target.feature;project=target.project;ledgerCursor=target.cursor;ledgerPages.clear();ledgerPages.addAll(target.pages);enterFrom=2;build();
     }
     @Override public void onCreate(Bundle state) {
         PreviewMode.configure(this,getIntent());
         super.onCreate(state);
+        requestedFeature=new RequestedFeature(getSharedPreferences(RequestedFeature.PREFS,MODE_PRIVATE),System::currentTimeMillis);
         theme=new ConsoleTheme(this);INK=theme.ink;MUTED=theme.muted;ACCENT=theme.accent;BG=theme.canvas;
         try { coordinator=AuthCoordinator.get(this);auth=coordinator.session(); api=new MobileApi(auth); bootstrap=Bootstrap.cached(this); ledger=new LedgerActions(this,new LedgerActions.Transport(){public JSONObject get(String path)throws Exception{return read(path);}public JSONObject post(String path,JSONObject body)throws Exception{if(PreviewMode.isBuild())throw new IllegalStateException("界面预览不执行写入");if(auth.isFederated())throw new IllegalStateException("用 Google 登录时只能查看，记账请改用 Passkey 登录");return api.post(path,body);}},()->{ledgerCursor=null;ledgerPages.clear();FeatureCatalog.Feature f=find("travel-ledger");if(f!=null)showFeature(f,true);}); }
         catch(Exception e) { new AlertDialog.Builder(this).setMessage("无法打开设备安全存储，请检查屏幕锁定设置").setCancelable(false).setPositiveButton("关闭",(d,w)->finish()).show(); return; }
-        if(state!=null) { requestedFeature.restore(state.getString("requestedFeature"),state.getString("requestedAttempt"));group=state.getString("group","总览");if(FeatureCatalog.SECTIONS.contains(group))group="功能"; selectedId=state.getString("feature"); project=state.getString("project");navigation.rememberOffset(routeKey(),state.getInt("scroll",0)); }
+        if(state!=null) { group=state.getString("group","总览");if(FeatureCatalog.SECTIONS.contains(group))group="功能"; selectedId=state.getString("feature"); project=state.getString("project");navigation.rememberOffset(routeKey(),state.getInt("scroll",0)); }
         build();
         // A recreated Activity (process death) or a Recents relaunch re-delivers the original launch
         // Intent. Its one-time OAuth callback was already consumed, so replaying it only produced a
         // spurious "登录未完成或已过期" error. Fresh callbacks always arrive as a new launch or onNewIntent.
         if(state==null&&!launchedFromHistory(getIntent())){if(!uuRemote(getIntent()))handle(getIntent());} else getIntent().setData(null);
-        openRequested(getIntent());
+        // The persisted destination is authoritative on recreation; do not renew its TTL
+        // or reopen an already consumed shortcut from the Activity's original launch Intent.
+        if(state==null)openRequested(getIntent());else getIntent().removeExtra(TiboWatch.EXTRA_OPEN);
         UpdateReceiver.listener=updateListener;publishShortcuts();
         if(Build.VERSION.SDK_INT>=33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::goBack);
     }
-    @Override protected void onSaveInstanceState(Bundle state) {super.onSaveInstanceState(state);state.putString("requestedFeature",requestedFeature.pending());state.putString("requestedAttempt",requestedFeature.attemptId());state.putString("group",group);state.putString("feature",selectedId);state.putString("project",project);saveViewport();state.putInt("scroll",ledgerCursor==null?navigation.offset(routeKey()):0);}
+    @Override protected void onSaveInstanceState(Bundle state) {super.onSaveInstanceState(state);state.putString("group",group);state.putString("feature",selectedId);state.putString("project",project);saveViewport();state.putInt("scroll",ledgerCursor==null?navigation.offset(routeKey()):0);}
     @Override protected void onNewIntent(Intent intent) {super.onNewIntent(intent);setIntent(intent);if(!launchedFromHistory(intent)){if(!uuRemote(intent))handle(intent);}else intent.setData(null);openRequested(intent);}
     /** UU 远程 answering a bind or a picture-in-picture request: never an OAuth callback, so it is taken here first. */
     private boolean uuRemote(Intent intent){
@@ -185,12 +189,17 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         String notice=intent==null?null:intent.getStringExtra(NoticeCenter.EXTRA_KEY);if(notice!=null){intent.removeExtra(NoticeCenter.EXTRA_KEY);if(!PreviewMode.isBuild())NoticeCenter.ack(this,notice);}
         String id=intent==null?null:intent.getStringExtra(TiboWatch.EXTRA_OPEN);if(id==null)return;intent.removeExtra(TiboWatch.EXTRA_OPEN);
         if(launchedFromHistory(intent))return;
-        openRequestedFeature(requestedFeature.request(id,loggedIn(),coordinator.loginAttempt()));
+        openRequestedFeature(requestedFeature.request(id,loggedIn()));
     }
-    private void openRequestedFeature(String id){
+    void openRequestedFeature(String id){
         FeatureCatalog.Feature f=find(id);if(f==null)return;
         String tab=FeatureCatalog.SECTIONS.contains(f.group)?"功能":"设置";if(!group.equals(tab)){saveViewport();group=tab;}open(f);
     }
+    /** Background login completion is consumed on resume, after the UI can show the page. */
+    void consumeRequestedFeature(){
+        if(requestedFeature!=null&&resumed&&!isDestroyed())openRequestedFeature(requestedFeature.take(loggedIn()));
+    }
+    private void clearRequestedOnNavigation(){if(requestedFeature!=null&&loggedIn())requestedFeature.clear();}
     /** Long-pressing the God icon offers these pages; they can also be dragged out as icons of their own. */
     private void publishShortcuts(){
         if(PreviewMode.isBuild())return;
@@ -207,7 +216,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         Uri uri=intent.getData(); if(uri==null)return;
         intent.setData(null); coordinator.callback(uri);
     }
-    @Override protected void onResume(){super.onResume();if (eventWasBackgrounded && ("clipboard".equals(selectedId) || "engineering".equals(selectedId) || ACCOUNT_PAGE.equals(selectedId)) && auth!=null) refreshAccountDisplayZone(true);eventWasBackgrounded=false;resumed=true;applyAlwaysOn();if(coordinator!=null){coordinator.attach(this);}
+    @Override protected void onResume(){super.onResume();if (eventWasBackgrounded && ("clipboard".equals(selectedId) || "engineering".equals(selectedId) || ACCOUNT_PAGE.equals(selectedId)) && auth!=null) refreshAccountDisplayZone(true);eventWasBackgrounded=false;resumed=true;applyAlwaysOn();consumeRequestedFeature();if(coordinator!=null){coordinator.attach(this);}
         PreferenceSyncHub.attach(this);if(!PreviewMode.isBuild()){PreferenceSyncHub.foreground(this);PreferenceSyncHub.startPolling(this);}
         // Back after a pause (shade, dialog, another app on top): 总览's cards and a self-refreshing page carry on, at once when overdue.
         if(board!=null)scheduleBoardTick();schedulePageTick();
@@ -239,7 +248,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
     @Override protected void onPause(){resumed=false;PreferenceSyncHub.stopPolling();ticker.removeCallbacks(pageTick);ticker.removeCallbacks(boardTick);
         // A translucent page on top (a permission prompt) pauses God but leaves it visible: the system timeout applies again.
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);wake();if(coordinator!=null)coordinator.detach(this);super.onPause();}
-    @Override public void onAuthChanged(){requestedFeature.reconcile(coordinator.loginAttempt());syncEventTimeSession();avatarCheckedAt=0;if(!resumed||isDestroyed())return;if(!PreviewMode.isBuild())PreferenceSyncHub.foreground(this);if(loggedIn())syncAvatar(false);++generation;snapshots.clear();if(!loggedIn()){navigation.clear();selectedId=null;project=null;ledgerCursor=null;ledgerPages.clear();viewportReady=false;}build();openRequestedFeature(requestedFeature.take(loggedIn(),coordinator.loginAttempt()));}
+    @Override public void onAuthChanged(){syncEventTimeSession();avatarCheckedAt=0;if(!resumed||isDestroyed())return;if(!PreviewMode.isBuild())PreferenceSyncHub.foreground(this);if(loggedIn())syncAvatar(false);++generation;snapshots.clear();if(!loggedIn()){navigation.clear();selectedId=null;project=null;ledgerCursor=null;ledgerPages.clear();viewportReady=false;}build();consumeRequestedFeature();}
     /** A pulled account document changed settings under this page: repaint from the preference files. */
     void onPreferencesApplied(){if(isDestroyed()||!resumed)return;theme=new ConsoleTheme(this);INK=theme.ink;MUTED=theme.muted;ACCENT=theme.accent;BG=theme.canvas;applyStatusBar();build();askSyncedNotify();}
     /** A reminder switched on from another phone arrives without this phone's notification permission: ask for it here. */
@@ -269,9 +278,9 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
             if(isDestroyed())return;
             if(callback!=null){coordinator.callback(Uri.parse(callback));return;}
             build();
-            if(failure==null||failure.cancelled){requestedFeature.clear();return;}
+            if(failure==null||failure.cancelled)return;
             show(new AlertDialog.Builder(MainActivity.this).setTitle("登录未完成").setMessage(failure.getMessage())
-                .setNegativeButton("知道了",(d,w)->requestedFeature.clear()).setOnCancelListener(d->requestedFeature.clear()).setPositiveButton("改用网页登录",(d,w)->{webOnce=true;login();}));
+                .setNegativeButton("知道了",null).setPositiveButton("改用网页登录",(d,w)->{webOnce=true;login();}));
         }
     });
     @Override public void onAuthorizationReady(String url){
@@ -294,7 +303,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
                 .putExtra("androidx.browser.auth.extra.HTTPS_REDIRECT_HOST",callback.getHost())
                 .putExtra("androidx.browser.auth.extra.HTTPS_REDIRECT_PATH",callback.getPath());
             startActivityForResult(tab,AUTH_TAB);
-        }catch(ActivityNotFoundException e){requestedFeature.clear();error("无法打开登录","手机需要可处理 HTTPS 登录的浏览器。");}
+        }catch(ActivityNotFoundException e){error("无法打开登录","手机需要可处理 HTTPS 登录的浏览器。");}
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
@@ -312,12 +321,11 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         // 2 and 3 are Auth Tab's verification failed / timed out: the tab could not prove this app owns the callback.
         if(result==2||result==3){browserLogin=true;session.setText(idleSession());
             show(new AlertDialog.Builder(this).setTitle("登录未完成").setMessage("应用内登录页暂时无法确认 God的身份。可以改用浏览器登录，完成后会自动回到应用。")
-                .setNegativeButton("取消",(d,w)->requestedFeature.clear()).setOnCancelListener(d->requestedFeature.clear()).setPositiveButton("用浏览器登录",(d,w)->{if(lastFederated)googleLogin();else login();}));}
-        // RESULT_CANCELED may precede an App Link callback; keep this attempt eligible.
-        // Starting another login replaces its attempt ID and discards its destination.
+                .setNegativeButton("取消",null).setPositiveButton("用浏览器登录",(d,w)->{if(lastFederated)googleLogin();else login();}));}
+        // Cancellation, failure and fallback leave the local destination until it expires.
     }
-    @Override public void onAuthError(String message){requestedFeature.clear();if(resumed&&!isDestroyed()){build();error("登录未完成",message);}}
-    private void build() {
+    @Override public void onAuthError(String message){if(resumed&&!isDestroyed()){build();error("登录未完成",message);}}
+    void build() {
         ticker.removeCallbacks(pageTick);ticker.removeCallbacks(boardTick);boardShells=new HashMap<>();saveViewport();viewportReady=false;++generation;board=null;
         boolean logged=loggedIn();
         if(!logged){navigation.clear();project=null;ledgerCursor=null;ledgerPages.clear();}
@@ -528,7 +536,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
     private void saveBoard(List<String> ids){prefs().edit().putString("dashboard",Dashboard.serialize(ids)).apply();PreferenceSyncHub.note(this,"board");}
     private List<Dashboard.Clock> boardClocks(){return Dashboard.clocks(prefs().getString(Dashboard.CLOCKS,null));}
     private void saveClocks(List<Dashboard.Clock> clocks){prefs().edit().putString(Dashboard.CLOCKS,Dashboard.serializeClocks(clocks)).apply();GodWidgets.refreshAll(this);PreferenceSyncHub.note(this,"clocks");}
-    private void openBoardEditor(){++generation;selectedId=BOARD;project=null;ledgerCursor=null;ledgerPages.clear();enterFrom=1;build();}
+    private void openBoardEditor(){clearRequestedOnNavigation();++generation;selectedId=BOARD;project=null;ledgerCursor=null;ledgerPages.clear();enterFrom=1;build();}
     /**
      * Lays out the chosen cards (wide ones on their own row, small ones two to a row), shows any cached reads at
      * once, and fetches each distinct API path a single time. A failing source only blanks its own cards.
@@ -800,7 +808,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         saveVisibility(FeatureVisibility.show(userHidden(),userShown(),f.id,FeatureCatalog.DEFAULT_HIDDEN));build();
         Toast.makeText(this,"「"+f.title+"」已放回"+("设置".equals(f.group)?"「我 → 管理」":"「功能」"),Toast.LENGTH_SHORT).show();
     }
-    private void openHiddenPage(){
+    private void openHiddenPage(){clearRequestedOnNavigation();
         // From a 功能 search this crosses to 我, keeping 功能's own reading context as a tab switch does.
         if(!"设置".equals(group)){saveViewport();navigation.switchTo(group,"设置",new NavigationMemory.Destination(selectedId,project,ledgerCursor,ledgerPages));group="设置";}
         ++generation;selectedId=HIDDEN_PAGE;project=null;ledgerCursor=null;ledgerPages.clear();enterFrom=1;build();}
@@ -849,7 +857,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         if(action!=null){ImageView chevron=theme.icon("chevron",MUTED,14);chevron.setAlpha(.35f);row.addView(chevron);}
         parent.addView(row);return row;
     }
-    private void open(FeatureCatalog.Feature f){recordUse(f.id);++generation;selectedId=f.id;project=null;ledgerCursor=null;ledgerPages.clear();enterFrom=1;build();}
+    private void open(FeatureCatalog.Feature f){clearRequestedOnNavigation();recordUse(f.id);++generation;selectedId=f.id;project=null;ledgerCursor=null;ledgerPages.clear();enterFrom=1;build();}
     /** Counts an open for 常用; the id and time sync with the account, debounced with the other settings. */
     private void recordUse(String id){if("overview".equals(id))return;prefs().edit().putString("featureUsage",FeatureUsage.serialize(FeatureUsage.record(FeatureUsage.parse(prefs().getString("featureUsage",null)),id,System.currentTimeMillis()))).apply();PreferenceSyncHub.note(this,"recentFeatures");}
     @Override public void openFeature(String id){FeatureCatalog.Feature f=find(id);if(f!=null&&loggedIn())open(f);}
@@ -873,7 +881,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
             if("singing-bowl".equals(f.id)){page.setRefresh(pullMark,pullGlyph,"刷新",()->{BowlPage.render(this,local);page.finishRefresh();});BowlPage.render(this,local);restoreViewport();if(done!=null)done.run();return;}
             if("uu-remote".equals(f.id)){page.setRefresh(pullMark,pullGlyph,"刷新",()->{UURemotePage.render(this,local);page.finishRefresh();});UURemotePage.render(this,local);restoreViewport();if(done!=null)done.run();return;}
             if(MindBallPage.SETTINGS.equals(project)){heading.setText("心力球设置");page.setRefresh(pullMark,pullGlyph,"同步设置",()->{if(!PreviewMode.isBuild())MindBall.syncAsync(this);page.finishRefresh();});MindBallPage.renderSettings(this,local);}
-            else{trailing.addView(circle("gear","心力球设置",()->{saveViewport();++generation;project=MindBallPage.SETTINGS;enterFrom=1;build();}));
+            else{trailing.addView(circle("gear","心力球设置",()->{clearRequestedOnNavigation();saveViewport();++generation;project=MindBallPage.SETTINGS;enterFrom=1;build();}));
                 page.setRefresh(pullMark,pullGlyph,"立即整理",()->{if(PreviewMode.isBuild())page.finishRefresh();else MindBall.processNow(this,page::finishRefresh);});MindBallPage.render(this,local);}
             restoreViewport();
             if(!PreviewMode.isBuild())MindBall.syncAsync(this,AppSecretsSync.PAGE_AGE);if(done!=null)done.run();return;}
@@ -898,7 +906,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
                 JSONArray projects=data.getJSONArray("projects");if(projects.length()>128)throw new IllegalArgumentException();
                 LinearLayout list=projects.length()==0?null:groupCard(result);
                 for(int i=0;i<projects.length();i++){JSONObject p=projects.getJSONObject(i);String id=p.getString("id");if(!id.matches("[a-f0-9]{32}|new-zealand-south-island-2026"))throw new IllegalArgumentException();
-                    featureRow(p.optString("name",p.optString("title","账本")),"查看账目、成员与分摊","ledger",list,()->{project=id;ledgerCursor=null;ledgerPages.clear();showFeature(f,true);});}
+                    featureRow(p.optString("name",p.optString("title","账本")),"查看账目、成员与分摊","ledger",list,()->{clearRequestedOnNavigation();project=id;ledgerCursor=null;ledgerPages.clear();showFeature(f,true);});}
                 if(projects.length()==0)result.addView(text("暂无可访问的账本",15,MUTED,false));return;
             }
             FeatureRenderer.render(this,result,f,data);
@@ -923,7 +931,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
                 featureRow("人员管理","管理同行人与顺序","people",manage,()->ledger.showPeople(project));
                 featureRow("最近删除","查看并恢复已删除的账目","trash",manage,()->ledger.showTrash(project));
                 featureRow("查询上次提交结果","核实未确认的提交是否已生效","history",manage,()->ledger.recover());
-                featureRow("切换账本","回到账本列表","swap",manage,()->{project=null;ledgerCursor=null;ledgerPages.clear();showFeature(f,true);});
+                featureRow("切换账本","回到账本列表","swap",manage,()->{clearRequestedOnNavigation();project=null;ledgerCursor=null;ledgerPages.clear();showFeature(f,true);});
             }
         }catch(Exception e){result.removeAllViews();result.addView(text("数据格式与当前版本不匹配，请刷新或更新应用。",15,theme.danger,false));}
     }
@@ -957,7 +965,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         restoreViewport();
     }
     private void gap(){content.addView(new View(this),new LinearLayout.LayoutParams(-1,dp(10)));}
-    private void openPage(String id){saveViewport();++generation;selectedId=id;project=null;ledgerCursor=null;ledgerPages.clear();enterFrom=1;build();}
+    private void openPage(String id){clearRequestedOnNavigation();saveViewport();++generation;selectedId=id;project=null;ledgerCursor=null;ledgerPages.clear();enterFrom=1;build();}
     /** A second-level page of 我: centred title and the round back control. */
     private void subPage(String title){heading.setText(title);leading.removeAllViews();leading.addView(theme.circle("back","返回",this::goBack),new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.START|Gravity.CENTER_VERTICAL));}
     private String appearanceSummary(){String style=statusStyle();return (theme.contrast?"不透明表面":theme.glassOn?"Liquid Glass":"Liquid Glass 已关闭")+" · 状态栏"+StatusBarStyle.label(style)+AlwaysOn.summary(prefs().getBoolean(AlwaysOn.KEY,false),prefs().getInt(AlwaysOn.SAVER,0));}
@@ -1243,7 +1251,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         show(new AlertDialog.Builder(this).setTitle("同步头像需要重新登录").setMessage("头像已保存在这台手机上。God 需要你重新登录一次，授权把头像保存到服务器；登录后会自动上传。").setNegativeButton("以后再说",null)
             .setPositiveButton("重新登录",(d,w)->{signOut();account();}));
     }
-    private void openAccount(){saveViewport();++generation;selectedId=ACCOUNT_PAGE;project=null;ledgerCursor=null;ledgerPages.clear();enterFrom=1;build();}
+    private void openAccount(){clearRequestedOnNavigation();saveViewport();++generation;selectedId=ACCOUNT_PAGE;project=null;ledgerCursor=null;ledgerPages.clear();enterFrom=1;build();}
     /** Reads account/status off the UI thread; fills the 我 card's name and, when given, the page's account part. */
     private void loadAccountStatus(Runnable done){
         syncEventTimeSession();
@@ -1444,7 +1452,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         try{startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),PICK_AVATAR);}
         catch(ActivityNotFoundException e){error("无法选择图片","手机上没有可以选择图片的应用。");}
     }
-    private void openAbout(){++generation;selectedId=ABOUT;project=null;ledgerCursor=null;ledgerPages.clear();enterFrom=1;build();}
+    private void openAbout(){clearRequestedOnNavigation();++generation;selectedId=ABOUT;project=null;ledgerCursor=null;ledgerPages.clear();enterFrom=1;build();}
     private android.content.SharedPreferences prefs(){return getSharedPreferences("god-ui",MODE_PRIVATE);}
     private View meDot,aboutDot;private View meTab,aboutRow;private String meTabDescription="",aboutDescription="";
     /** A red dot only when a newer release than the installed one has been found; reading notes never needs one. */
@@ -1455,7 +1463,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
     /** The selected tab tapped again (a double tap included): back to that tab's first page, or to its top when already there. */
     private void tabHome(){
         if(coordinator==null||coordinator.deviceAuthorization()!=null)return;
-        if(selectedId!=null){saveViewport();++generation;selectedId=null;project=null;ledgerCursor=null;ledgerPages.clear();enterFrom=-1;build();}
+        if(selectedId!=null){clearRequestedOnNavigation();saveViewport();++generation;selectedId=null;project=null;ledgerCursor=null;ledgerPages.clear();enterFrom=-1;build();}
         else if(scroll!=null)scroll.smoothScrollTo(0,0);
     }
     /**
@@ -1630,20 +1638,20 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         c.addView(text("核对应用为「God 工作台 Android」，再确认授权。不要把代码发给其他人。",14,MUTED,false));
         c=step(3,"完成后自动进入工作台");
         TextView note=text("代码仅在本次验证有效；请保持两台设备联网。",14,MUTED,false);note.setPadding(0,dp(10),0,0);c.addView(note);
-        LinearLayout.LayoutParams cancel=new LinearLayout.LayoutParams(-1,-2);cancel.topMargin=dp(4);content.addView(button("取消验证",()->{requestedFeature.clear();coordinator.cancelDeviceLogin();build();}),cancel);restoreViewport();
+        LinearLayout.LayoutParams cancel=new LinearLayout.LayoutParams(-1,-2);cancel.topMargin=dp(4);content.addView(button("取消验证",()->{coordinator.cancelDeviceLogin();build();}),cancel);restoreViewport();
     }
     private LinearLayout step(int n,String title){
         LinearLayout c=card();LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
         TextView badge=text(String.valueOf(n),14,Color.WHITE,true);badge.setGravity(Gravity.CENTER);badge.setBackground(theme.shape(theme.accentStrong,99));badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);top.addView(badge,new LinearLayout.LayoutParams(dp(28),dp(28)));
         TextView h=text(title,18,INK,true);h.setAccessibilityHeading(true);h.setContentDescription(n+"  "+title);h.setPadding(dp(12),0,0,0);top.addView(h,new LinearLayout.LayoutParams(0,-2,1));c.addView(top);return c;
     }
-    private void deviceLogin(){if(PreviewMode.isBuild()){error("界面预览","此预览不连接真实账号。");return;}if(coordinator.busy())return;requestedFeature.beginLogin(coordinator.loginWithDevice());}
-    private void login(){if(PreviewMode.isBuild()){error("界面预览","此预览不连接真实账号。");return;}if(coordinator.busy()||nativeLogin.running())return;session.setText("正在准备安全登录…");requestedFeature.beginLogin(coordinator.login());}
+    private void deviceLogin(){if(PreviewMode.isBuild()){error("界面预览","此预览不连接真实账号。");return;}if(coordinator.busy())return;coordinator.loginWithDevice();}
+    private void login(){if(PreviewMode.isBuild()){error("界面预览","此预览不连接真实账号。");return;}if(coordinator.busy()||nativeLogin.running())return;session.setText("正在准备安全登录…");coordinator.login();}
     /** Read-only sign-in with a Google account bound in the user center; writes still need a Passkey sign-in. */
-    private void googleLogin(){if(PreviewMode.isBuild()){error("界面预览","此预览不连接真实账号。");return;}if(coordinator.busy()||nativeLogin.running())return;session.setText(GOOGLE_PREPARING);requestedFeature.beginLogin(coordinator.login("google"));}
+    private void googleLogin(){if(PreviewMode.isBuild()){error("界面预览","此预览不连接真实账号。");return;}if(coordinator.busy()||nativeLogin.running())return;session.setText(GOOGLE_PREPARING);coordinator.login("google");}
     private static final String GOOGLE_PREPARING="正在准备 Google 登录…";
-    private void account(){if(PreviewMode.isBuild()){error("界面预览","仅包含合成展示数据，不连接账号或服务。");return;}if(!loggedIn()){show(new AlertDialog.Builder(this).setTitle("登录 God").setItems(new String[]{"通过已登录设备授权","使用 Passkey 登录","使用 Google 登录（只读）"},(d,w)->{if(w==0)deviceLogin();else if(w==1)login();else googleLogin();}).setNegativeButton("取消",(d,w)->requestedFeature.clear()).setOnCancelListener(d->requestedFeature.clear()));return;}show(new AlertDialog.Builder(this).setTitle("God 账号").setMessage("会话保存在此设备的加密存储中。").setNegativeButton("取消",null).setPositiveButton("退出登录",(d,w)->signOut()));}
-    private void goBack(){requestedFeature.clear();if(coordinator==null){finish();return;}if(coordinator.deviceAuthorization()!=null){coordinator.cancelDeviceLogin();build();return;}if(selectedId!=null){saveViewport();++generation;if(project!=null){project=null;ledgerCursor=null;ledgerPages.clear();FeatureCatalog.Feature back=find(selectedId);if(back!=null&&back.local()){enterFrom=-1;build();}else showFeature(back,true);}else{selectedId=NoticePages.parent(selectedId);enterFrom=-1;build();}}else if(!group.equals("总览")){switchTab("总览");}else moveTaskToBack(true);}
+    private void account(){if(PreviewMode.isBuild()){error("界面预览","仅包含合成展示数据，不连接账号或服务。");return;}if(!loggedIn()){show(new AlertDialog.Builder(this).setTitle("登录 God").setItems(new String[]{"通过已登录设备授权","使用 Passkey 登录","使用 Google 登录（只读）"},(d,w)->{if(w==0)deviceLogin();else if(w==1)login();else googleLogin();}).setNegativeButton("取消",null));return;}show(new AlertDialog.Builder(this).setTitle("God 账号").setMessage("会话保存在此设备的加密存储中。").setNegativeButton("取消",null).setPositiveButton("退出登录",(d,w)->signOut()));}
+    private void goBack(){clearRequestedOnNavigation();if(coordinator==null){finish();return;}if(coordinator.deviceAuthorization()!=null){coordinator.cancelDeviceLogin();build();return;}if(selectedId!=null){saveViewport();++generation;if(project!=null){project=null;ledgerCursor=null;ledgerPages.clear();FeatureCatalog.Feature back=find(selectedId);if(back!=null&&back.local()){enterFrom=-1;build();}else showFeature(back,true);}else{selectedId=NoticePages.parent(selectedId);enterFrom=-1;build();}}else if(!group.equals("总览")){switchTab("总览");}else moveTaskToBack(true);}
     // API 33+ uses the registered OnBackInvokedDispatcher; this is the API 30-32 fallback.
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed(){goBack();}
@@ -1655,7 +1663,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
     private TextView text(String s,int size,int color,boolean bold){TextView t=theme.text(s,size,bold);t.setTextColor(color);return t;}
     private Button button(String label,Runnable action){return theme.button(label,action);}
     private GradientDrawable round(int color,int radius){return theme.shape(color,radius);}
-    private boolean loggedIn(){return PreviewMode.isBuild()?PreviewMode.loggedIn():auth.hasSession();}
+    boolean loggedIn(){return PreviewMode.isBuild()?PreviewMode.loggedIn():auth.hasSession();}
     private JSONObject read(String path)throws Exception{return PreviewMode.isBuild()?PreviewMode.data(path):"engineering".equals(path)?api.getEngineering(bootstrap):api.get(path);}
     private void syncBootstrap(){
         bootstrapCheckedAt=SystemClock.elapsedRealtime();
