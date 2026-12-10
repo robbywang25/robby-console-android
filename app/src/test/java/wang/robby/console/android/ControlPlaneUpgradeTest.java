@@ -41,6 +41,48 @@ public final class ControlPlaneUpgradeTest {
         assertEquals("engineering/v2", MobileApi.checkedPath("engineering/v2"));
     }
 
+    @Test public void bootstrapRejectsMalformedCapabilityPaths() throws Exception {
+        assertEngineeringFallback("/api/mobile/v1/engineering//v2");
+    }
+
+    @Test public void bootstrapRejectsUnregisteredCapabilityPaths() throws Exception {
+        assertEngineeringFallback("/api/mobile/v1/engineering/v3");
+    }
+
+    @Test public void bootstrapRouteRejectsInvalidPathsDirectly() {
+        Bootstrap bootstrap = Bootstrap.defaults();
+        for (String path : new String[] {null, "", "/engineering", "/api/mobile/v1/",
+                "/api/mobile/v1/engineering//v2", "/api/mobile/v1/engineering/v3",
+                "/api/mobile/v1/engineering/../v2", "/api/mobile/v1/engineering#fragment"}) {
+            assertEquals(String.valueOf(path), "engineering", bootstrap.route(path, "engineering"));
+        }
+    }
+
+    @Test public void bootstrapKeepsRegisteredEngineeringPaths() throws Exception {
+        for (String route : new String[] {"engineering", "engineering/v2", "engineering/v2?limit=5"}) {
+            String path = "/api/mobile/v1/" + route;
+            Bootstrap bootstrap = engineeringBootstrap(path);
+            assertEquals(path, bootstrap.engineeringPath);
+            assertEquals(route, bootstrap.route(bootstrap.engineeringPath, "engineering/v2"));
+            assertEquals(route, MobileApi.checkedPath(route));
+        }
+    }
+
+    private static void assertEngineeringFallback(String path) throws Exception {
+        assertThrows(IllegalArgumentException.class,
+            () -> MobileApi.checkedPath(path.substring("/api/mobile/v1/".length())));
+        Bootstrap bootstrap = engineeringBootstrap(path);
+        assertEquals(Bootstrap.defaults().engineeringPath, bootstrap.engineeringPath);
+        assertEquals("engineering/v2", MobileApi.checkedPath(
+            bootstrap.route(bootstrap.engineeringPath, "engineering/v2")));
+    }
+
+    private static Bootstrap engineeringBootstrap(String path) throws Exception {
+        return Bootstrap.parse(new JSONObject().put("schemaVersion", 1)
+            .put("capabilities", new JSONObject()
+                .put("engineering", new JSONObject().put("path", path))));
+    }
+
     @Test public void antigravityAndGeminiWebThreeOrderAndSectionMatchSot() throws Exception {
         JSONObject g1 = new JSONObject().put("id", "gemini-web").put("product", "gemini-web").put("status", "connected");
         JSONObject g3 = new JSONObject().put("id", "gemini-web-3").put("product", "gemini-web").put("status", "connected");

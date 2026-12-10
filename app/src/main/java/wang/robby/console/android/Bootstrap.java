@@ -109,9 +109,8 @@ final class Bootstrap {
 
     /** Convert a `/api/mobile/v1/...` capability path to a relative `MobileApi` route, or return `fallback`. */
     String route(String capPath, String fallback) {
-        if (capPath == null || !capPath.startsWith("/api/mobile/v1/")) return fallback;
-        String rel = capPath.substring("/api/mobile/v1/".length());
-        return rel.isEmpty() || rel.contains("..") ? fallback : rel;
+        String path = safePath(capPath, null);
+        return path == null ? fallback : path.substring("/api/mobile/v1/".length());
     }
 
     private static String capPath(JSONObject caps, String key, String fallback) {
@@ -134,7 +133,12 @@ final class Bootstrap {
     }
 
     private static String safePath(String raw, String fallback) {
-        if (raw == null || !raw.startsWith("/api/mobile/v1/") || raw.contains("..")) return fallback;
-        return raw.length() <= 160 ? raw : fallback;
+        if (raw == null || !raw.startsWith("/api/mobile/v1/") || raw.length() > 160) return fallback;
+        try {
+            MobileApi.checkedPath(raw.substring("/api/mobile/v1/".length()));
+            return raw;
+        } catch (IllegalArgumentException e) {
+            return fallback;
+        }
     }
 }
