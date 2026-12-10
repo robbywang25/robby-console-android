@@ -144,12 +144,12 @@ public final class FeatureRenderer {
                     figure.setSpan(new ForegroundColorSpan(u.theme.muted), from, figure.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); }
                 u.big(figure, "在线服务 · 已知 " + number(s, "servicesKnown"));
                 FlowRow chips = new FlowRow(context, u.dp(6), u.dp(6)); chips.setPadding(0, u.dp(8), 0, 0); shell.addView(chips);
-                Object online = s.opt("servicesOnline"), known = s.opt("servicesKnown"), total = s.opt("servicesTotal");
-                if (online instanceof Number && known instanceof Number && total instanceof Number) {
-                    long down = ((Number) known).longValue() - ((Number) online).longValue(), unknown = ((Number) total).longValue() - ((Number) known).longValue();
-                    if (down <= 0 && unknown <= 0) u.pill(chips, "全部在线", u.theme.success);
-                    if (down > 0) u.pill(chips, down + " 项未在线", u.theme.danger);
-                    if (unknown > 0) u.pill(chips, unknown + " 项状态未知", u.theme.warning);
+                ServiceCounts counts = ServiceCounts.from(s.opt("servicesOnline"), s.opt("servicesKnown"), s.opt("servicesTotal"));
+                if (counts != null) {
+                    java.math.BigInteger down = counts.down, unknown = counts.unknown;
+                    if (down.signum() == 0 && unknown.signum() == 0) u.pill(chips, "全部在线", u.theme.success);
+                    if (down.signum() > 0) u.pill(chips, down + " 项未在线", u.theme.danger);
+                    if (unknown.signum() > 0) u.pill(chips, unknown + " 项状态未知", u.theme.warning);
                 } else u.pill(chips, "服务状态未知", u.theme.faint);
                 String[] fresh = u.fresh(p, 600); u.pill(chips, fresh[0], fresh[1].equals("ok") ? u.theme.success : fresh[1].equals("warn") ? u.theme.warning : u.theme.faint);
                 break; }
@@ -307,7 +307,7 @@ public final class FeatureRenderer {
     }
     /**
      * Answer first: one hero sentence about service health, two figures that open their detail screen,
-     * then reminders. Counts are only derived when all three numbers are present; otherwise it says 未知.
+     * then reminders. Counts are only derived from consistent nonnegative integer counts; otherwise it says 未知.
      */
     /**
      * 总览 in one card: the three figures side by side (each opens its detail), then service health, snapshot time and
@@ -326,12 +326,12 @@ public final class FeatureRenderer {
         u.figure(band, "云实例", number(s, "infrastructureInstances"), "基础设施", "infrastructure", wide);
         u.figure(band, "域名资产", number(s, "domainAssets"), "已登记", "domains", wide);
         FlowRow chips = new FlowRow(u.context, u.dp(6), u.dp(6)); chips.setPadding(u.dp(6), u.dp(10), u.dp(6), 0); c.addView(chips);
-        Object online = s.opt("servicesOnline"), known = s.opt("servicesKnown"), total = s.opt("servicesTotal");
-        if (online instanceof Number && known instanceof Number && total instanceof Number) {
-            long down = ((Number) known).longValue() - ((Number) online).longValue(), unknown = ((Number) total).longValue() - ((Number) known).longValue();
-            if (down <= 0 && unknown <= 0) u.pill(chips, "全部在线", u.theme.success);
-            if (down > 0) u.pill(chips, down + " 项未在线", u.theme.danger);
-            if (unknown > 0) u.pill(chips, unknown + " 项状态未知", u.theme.warning);
+        ServiceCounts counts = ServiceCounts.from(s.opt("servicesOnline"), s.opt("servicesKnown"), s.opt("servicesTotal"));
+        if (counts != null) {
+            java.math.BigInteger down = counts.down, unknown = counts.unknown;
+            if (down.signum() == 0 && unknown.signum() == 0) u.pill(chips, "全部在线", u.theme.success);
+            if (down.signum() > 0) u.pill(chips, down + " 项未在线", u.theme.danger);
+            if (unknown.signum() > 0) u.pill(chips, unknown + " 项状态未知", u.theme.warning);
         } else u.pill(chips, "服务状态未知", u.theme.faint);
         JSONArray notices = arr(p, "notices");
         u.pill(chips, notices.length() == 0 ? "暂无提醒" : notices.length() + " 条提醒", notices.length() == 0 ? u.theme.success : u.theme.warning);
@@ -929,15 +929,22 @@ public final class FeatureRenderer {
     /** 近 1 小时 curve: Claude's is its 5-hour balance; points accounts draw points on their own scale. */
     private static void tokenTrend(UI u, LinearLayout c, JSONObject a, boolean fresh, int tint) {
         JSONObject trend = a.optJSONObject("usageTrend"); if (trend == null) return;
-        JSONArray points = trend.optJSONArray("balancePoints"); int n = points == null ? 0 : points.length(), count = 0;
-        boolean percentMetric = !"points".equals(trend.optString("metric")); double latest = Double.NaN; double[] values = new double[n];
-        for (int i = 0; i < n; i++) { JSONObject pt = points.optJSONObject(i); Object v = pt == null ? null : pt.opt("remaining"); values[i] = v instanceof Number ? ((Number) v).doubleValue() : Double.NaN; if (!Double.isNaN(values[i])) { latest = values[i]; count++; } }
+        TokenTrendSamples samples = tokenTrendSamples(trend.optJSONArray("balancePoints"));
+        int count = samples.validCount;
+        boolean percentMetric = !"points".equals(trend.optString("metric")); double latest = samples.latest;
         LinearLayout head = new LinearLayout(u.context); head.setPadding(0, u.dp(12), 0, 0);
         TextView label = u.text("近 1 小时 " + ("claude".equals(a.optString("product")) ? "5小时" : "额度"), 12, false); label.setTextColor(u.theme.muted); head.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
         String right = count >= 2 ? "剩余" + TokensModel.number(latest) + (percentMetric ? "%" : " 点") : "collecting".equals(trend.optString("status")) ? "采集中" : "暂无曲线";
         TextView r = u.text(right, 12, true); r.setTextColor(fresh ? tint : u.theme.muted); head.addView(r); c.addView(head);
-        if (count >= 2) { MiniLine line = new MiniLine(u.context, values, percentMetric, fresh ? tint : u.theme.faint, u.theme.line, "近 1 小时剩余曲线，" + right);
+        if (count >= 2) { MiniLine line = new MiniLine(u.context, samples, percentMetric, fresh ? tint : u.theme.faint, u.theme.line, "近 1 小时剩余曲线，" + right);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, u.dp(36)); lp.topMargin = u.dp(4); c.addView(line, lp); }
+    }
+    static TokenTrendSamples tokenTrendSamples(JSONArray points) {
+        return TokenTrendSamples.from(points == null ? 0 : points.length(), i -> {
+            JSONObject point = points.optJSONObject(i);
+            Object value = point == null ? null : point.opt("remaining");
+            return value instanceof Number ? ((Number) value).doubleValue() : Double.NaN;
+        });
     }
     /** How old a snapshot is by its generatedAt, the same clock as the 快照 pill; unknown counts as old. */
     static long ageMillis(JSONObject p) {
