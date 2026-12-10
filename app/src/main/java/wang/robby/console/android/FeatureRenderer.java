@@ -26,6 +26,10 @@ public final class FeatureRenderer {
     private FeatureRenderer() {}
     /** Implemented by the host so overview figures can open their detail screen. */
     public interface Opener { void openFeature(String id); }
+    interface AccountEventClock {
+        ZoneId eventTimeZone();
+        void watchEventTime(View view, java.util.function.Consumer<ZoneId> update);
+    }
     private static final String UNKNOWN = "未知";
     private static final int MAX_ROWS = 100;
     /** Status rows the reader expanded (keys are hostnames or upstream ids); process memory only. */
@@ -189,12 +193,13 @@ public final class FeatureRenderer {
                     TextView name = u.text(title, 14, false); name.setTextColor(u.theme.ink); name.setPadding(u.dp(8), 0, 0, 0); name.setSingleLine(true); name.setEllipsize(android.text.TextUtils.TruncateAt.END); r.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
                     // Claude counts its 5-hour and weekly resets down on the small line instead.
                     String cd = fresh && !"claude".equals(a.opt("product")) ? TokensModel.countdown(reset, now) : null; if (cd != null) r.addView(u.text(cd, 11, false));
-                    if (min == null) { TextView val = u.text(TokensModel.status(st), 14, true); val.setPadding(u.dp(10), 0, 0, 0); r.addView(val); }
+                    if (min == null) { TextView val = u.text(TokensModel.status(st), 14, true); if (TokensModel.isCollectionPaused(a)) val.setTextColor(u.theme.muted); val.setPadding(u.dp(10), 0, 0, 0); r.addView(val); }
                     else for (int i = 0; i < periods.size(); i++) { TokensModel.Period pd = periods.get(i); Double pc = TokensModel.remaining(pd.window); if (pc == null) continue;
                         String prefix = (!fresh && i == 0 ? "上次 " : "") + (pd.label == null ? "" : pd.label);
                         if (!prefix.isEmpty()) { TextView l = u.text(prefix, 11, false); l.setPadding(u.dp(10), 0, u.dp(3), 0); r.addView(l); }
-                        TextView val = u.text(whole.format(pc) + "%", 14, true); if (prefix.isEmpty()) val.setPadding(u.dp(10), 0, 0, 0); r.addView(val); }
+                        TextView val = u.text(whole.format(pc) + "%", 14, true); if (TokensModel.isCollectionPaused(a)) val.setTextColor(u.theme.muted); if (prefix.isEmpty()) val.setPadding(u.dp(10), 0, 0, 0); r.addView(val); }
                     shell.addView(r);
+                    if (TokensModel.isCollectionPaused(a) && min != null) { TextView state = u.text("已关闭采集", 11, false); state.setTextColor(u.theme.muted); state.setPadding(u.dp(15), u.dp(2), 0, 0); shell.addView(state); }
                     // A ten-cell meter per window under the name, one cell per 10%; Claude labels its 5-hour and weekly rows.
                     // Labels share the widest one's width so both rows' cells line up at any font size.
                     float labelW = 0; if (periods.size() > 1) for (TokensModel.Period pd : periods) if (pd.label != null) labelW = Math.max(labelW, u.text(pd.label, 11, false).getPaint().measureText(pd.label));
@@ -559,11 +564,21 @@ public final class FeatureRenderer {
         LinearLayout g = u.list("剪贴内容"); int i = 0;
         // Each row opens to its masked body; the text is read for that one item only when 显示内容 is tapped.
         for (JSONObject n : rows(p, "items")) { String id = n.optString("id", "");
-            u.expand(g, "剪贴内容 " + (++i), flag(n, "isPublic", "公开", "私密"), join("创建 " + date(n, "createdAt"), "到期 " + date(n, "expiresAt")),
-                "clipboard|" + id, body -> {
-                    ClipboardReveal.fill(u.context, u.theme, body, id);
-                    ClipboardActions.fillItemControls(u.context, u.theme, body, n);
-                }); }
+            String title = "剪贴内容 " + (++i), scope = flag(n, "isPublic", "公开", "私密");
+            AccountEventClock clock = u.context instanceof AccountEventClock ? (AccountEventClock)u.context : null;
+            java.util.function.Function<ZoneId,String> metadata = zone ->
+                    join("创建 " + date(n,"createdAt",zone), "到期 " + date(n,"expiresAt",zone));
+            u.expand(g, title, scope, metadata.apply(clock == null ? ZoneId.systemDefault() : clock.eventTimeZone()),
+                    "clipboard|" + id, body -> {
+                        ClipboardReveal.fill(u.context, u.theme, body, id);
+                        ClipboardActions.fillItemControls(u.context, u.theme, body, n);
+                    }, (head,label) -> {
+                        if (clock != null) clock.watchEventTime(head, zone -> {
+                            String next = metadata.apply(zone);
+                            label.setText(next); head.setContentDescription(title + "，" + scope + "，" + next);
+                        });
+                    });
+        }
         empty(u, p, "items", "暂无剪贴内容");
         u.explain("列表只含元数据；点开一条再点「显示内容」才读取这一条正文，60 秒后自动隐藏，不保存在手机上。");
     }
@@ -860,6 +875,7 @@ public final class FeatureRenderer {
         top.addView(who, new LinearLayout.LayoutParams(0, -2, 1));
         String headline = TokensModel.headline(a, now);
         TextView value = u.text(headline, headline.endsWith("%") ? 24 : 16, true); value.setTextColor(tint); value.setPadding(u.dp(10), 0, 0, 0); top.addView(value); c.addView(top);
+        if (TokensModel.isCollectionPaused(a)) { TextView last = u.text(TokensModel.lastReadingLine(a, zone), 12, false); last.setTextColor(u.theme.muted); last.setPadding(0, u.dp(6), 0, 0); c.addView(last); }
         LinearLayout meta = new LinearLayout(u.context); meta.setPadding(0, u.dp(6), 0, 0);
         TextView price = u.text(TokensModel.monthly(a), 13, false); price.setTextColor(u.theme.muted); meta.addView(price, new LinearLayout.LayoutParams(0, -2, 1));
         TextView plan = u.text(sharedPlan != null ? sharedPlan : TokensModel.plan(a), 13, false); plan.setTextColor(u.theme.muted); meta.addView(plan); c.addView(meta);
@@ -869,12 +885,12 @@ public final class FeatureRenderer {
             for (String[] block : blocks) {
                 LinearLayout col = new LinearLayout(u.context); col.setOrientation(LinearLayout.VERTICAL);
                 TextView l = u.text(block[0], 11, false); l.setTextColor(u.theme.faint); col.addView(l);
-                TextView v = u.text(block[1], 16, true); v.setTextColor(u.theme.ink); col.addView(v); b.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+                TextView v = u.text(block[1], 16, true); v.setTextColor(TokensModel.isCollectionPaused(a) ? u.theme.muted : u.theme.ink); col.addView(v); b.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
             }
             c.addView(b);
         }
         // An official Tibo announcement takes the pace badge's place on Codex tiles, counting down as on the web.
-        TiboChallenge.Post signal = "codex".equals(a.optString("product")) && tibo != null && ("scheduled".equals(tibo.optString("state")) || "announced".equals(tibo.optString("state"))) ? new TiboChallenge.Post(tibo) : null;
+        TiboChallenge.Post signal = !TokensModel.isCollectionPaused(a) && "codex".equals(a.optString("product")) && tibo != null && ("scheduled".equals(tibo.optString("state")) || "announced".equals(tibo.optString("state"))) ? new TiboChallenge.Post(tibo) : null;
         String pace = TokensModel.pace(a, now);
         if (signal != null && signal.url != null) { LinearLayout row = new LinearLayout(u.context); row.setPadding(0, u.dp(10), 0, 0); u.pill(row, signal.cards() ? "Tibo 重置卡发放倒计时" : "Tibo 额度重置倒计时", u.theme.danger);
             TextView count = u.text("", 13, true); count.setTextColor(u.theme.danger); count.setPadding(u.dp(8), 0, 0, 0); row.setGravity(Gravity.CENTER_VERTICAL); row.addView(count);
@@ -882,9 +898,9 @@ public final class FeatureRenderer {
         else if (pace != null) { LinearLayout row = new LinearLayout(u.context); row.setPadding(0, u.dp(10), 0, 0); u.pill(row, pace, "即将重置".equals(pace) ? u.theme.danger : u.theme.warning); c.addView(row); }
         String eta = TokenForecast.summaryLine(a, zone, now);
         if (eta != null) { TextView et = u.text(eta, 12, false); et.setTextColor(eta.contains("早于重置") ? u.theme.warning : u.theme.muted); et.setPadding(0, u.dp(6), 0, 0); c.addView(et); }
-        tokenTrend(u, c, a, fresh, tint);
+        if (!TokensModel.isCollectionPaused(a)) tokenTrend(u, c, a, fresh, tint);
         for (String line : TokensModel.resetLines(a, zone, now)) { TextView t = u.text(line, 12, false); t.setTextColor(u.theme.muted); t.setPadding(0, u.dp(4), 0, 0); c.addView(t); }
-        TokensModel.Cards cards = TokensModel.cards(a, zone, now);
+        TokensModel.Cards cards = TokensModel.isCollectionPaused(a) ? null : TokensModel.cards(a, zone, now);
         if (cards != null) {
             View divider = new View(u.context); divider.setBackgroundColor(u.theme.line); LinearLayout.LayoutParams d = new LinearLayout.LayoutParams(-1, Math.max(1, u.dp(.5f))); d.topMargin = u.dp(12); c.addView(divider, d);
             TextView h = u.text(cards.heading, 14, true); h.setTextColor(u.theme.ink); h.setPadding(0, u.dp(10), 0, u.dp(2)); c.addView(h);
@@ -1003,9 +1019,10 @@ public final class FeatureRenderer {
     private static String flag(JSONObject p, String key, String yes, String no) {
         Object v = p.opt(key); return v instanceof Boolean ? ((Boolean) v ? yes : no) : UNKNOWN;
     }
-    private static String date(JSONObject p, String key) {
+    private static String date(JSONObject p, String key) { return date(p, key, ZoneId.systemDefault()); }
+    static String date(JSONObject p, String key, ZoneId zone) {
         Object v = p.opt(key); if (!(v instanceof String)) return UNKNOWN;
-        try { return DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.SIMPLIFIED_CHINESE).withZone(ZoneId.systemDefault()).format(Instant.parse((String) v)); }
+        try { return DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.SIMPLIFIED_CHINESE).withZone(zone).format(Instant.parse((String) v)); }
         catch (RuntimeException e) { return UNKNOWN; }
     }
     private static String source(JSONObject p) {
@@ -1117,11 +1134,15 @@ public final class FeatureRenderer {
         }
         /** A row like {@link #item} whose expanded body is built by {@code fill}: sections of key/value rows or plain text. */
         void expand(LinearLayout group,String title,String trailing,String meta,String key,java.util.function.Consumer<LinearLayout> fill){
+            expand(group,title,trailing,meta,key,fill,null);
+        }
+        void expand(LinearLayout group,String title,String trailing,String meta,String key,java.util.function.Consumer<LinearLayout> fill,
+                    java.util.function.BiConsumer<View,TextView> bindMetadata){
             if(group.getChildCount()>0){View d=new View(context);d.setBackgroundColor(border);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(.5f));lp.setMargins(dp(14),0,dp(12),0);group.addView(d,lp);}
             LinearLayout box=new LinearLayout(context);box.setOrientation(LinearLayout.VERTICAL);
             LinearLayout head=new LinearLayout(context);head.setGravity(Gravity.CENTER_VERTICAL);head.setPadding(dp(14),dp(9),dp(10),dp(9));head.setMinimumHeight(dp(48));
             LinearLayout texts=new LinearLayout(context);texts.setOrientation(LinearLayout.VERTICAL);TextView t=text(title,15,false);t.setTextColor(theme.ink);texts.addView(t);
-            if(meta!=null&&!meta.isEmpty()){TextView m=text(meta,12,false);m.setPadding(0,dp(2),0,0);texts.addView(m);}
+            if(meta!=null&&!meta.isEmpty()){TextView m=text(meta,12,false);m.setPadding(0,dp(2),0,0);texts.addView(m);if(bindMetadata!=null)bindMetadata.accept(head,m);}
             head.addView(texts,new LinearLayout.LayoutParams(0,-2,1));
             int tone=theme.status(trailing);
             if(trailing!=null&&!trailing.isEmpty()){LinearLayout right=new LinearLayout(context);right.setGravity(Gravity.CENTER_VERTICAL);right.setPadding(dp(10),0,0,0);

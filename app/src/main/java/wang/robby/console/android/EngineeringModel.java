@@ -275,12 +275,15 @@ final class EngineeringModel {
         TextView summary = theme.text(item.summary, 14, true);
         head.addView(summary);
         String shortSha = item.sha.length() > 7 ? item.sha.substring(0, 7) : item.sha;
-        String meta = joinNonEmpty(" · ", item.repository, shortSha, formatTime(item.timestamp));
+        FeatureRenderer.AccountEventClock clock = ctx instanceof FeatureRenderer.AccountEventClock ? (FeatureRenderer.AccountEventClock)ctx : null;
+        java.util.function.Function<ZoneId,String> metaFor = zone -> joinNonEmpty(" · ", item.repository, shortSha, formatTime(item.timestamp, zone));
+        String meta = metaFor.apply(clock == null ? ZoneId.systemDefault() : clock.eventTimeZone());
         if (!meta.isEmpty()) {
             TextView sub = theme.text(meta, 12, false);
             sub.setTextColor(theme.muted);
             sub.setPadding(0, theme.dp(3), 0, 0);
             head.addView(sub);
+            if (clock != null) clock.watchEventTime(sub, zone -> sub.setText(metaFor.apply(zone)));
         }
         wrap.addView(head);
 
@@ -386,10 +389,10 @@ final class EngineeringModel {
         return raw;
     }
 
-    private static String formatTime(String raw) {
+    static String formatTime(String raw, ZoneId zone) {
         if (raw == null || raw.isEmpty()) return "";
         try {
-            return TS_FMT.withZone(ZoneId.systemDefault()).format(Instant.parse(raw));
+            return TS_FMT.withZone(zone).format(Instant.parse(raw));
         } catch (RuntimeException e) {
             return raw;
         }

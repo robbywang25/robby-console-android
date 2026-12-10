@@ -47,6 +47,7 @@ final class TokensModel {
      * Claude's line shows its resets and reset cards. Null when there is nothing to say.
      */
     static String boardExtras(JSONObject account, boolean fresh, long now, java.time.ZoneId zone) {
+        if (isCollectionPaused(account)) return lastReadingLine(account, zone);
         // Claude: both resets on the small line, the 5-hour one first. They come from resetsAt, so a stale reading still
         // shows when its window starts over; a 5-hour window already past says so instead of vanishing.
         if ("claude".equals(account.opt("product"))) {
@@ -124,6 +125,7 @@ final class TokensModel {
     }
     static String status(String s) {
         switch (s == null ? "" : s) {
+            case "collection_paused": return "已关闭采集";
             case "connected": return "已更新";
             case "stale": return "待更新";
             case "needs_auth": return "待授权";
@@ -184,7 +186,7 @@ final class TokensModel {
         return !"not_configured".equals(a.opt("status")) && !"chatgpt-dots".equals(product) && !"chatgpt-chat".equals(product);
     }
     static boolean calendarEligible(JSONObject a, JSONObject catalogEntry) {
-        if (a == null) return false;
+        if (a == null || isCollectionPaused(a)) return false;
         Object cal = a.has("calendarEligible") ? a.opt("calendarEligible") : catalogEntry == null ? null : catalogEntry.opt("calendarEligible");
         if (cal instanceof Boolean) return (Boolean) cal;
         return shownOnPage(a, catalogEntry) && !"api".equals(category(a, catalogEntry));
@@ -361,6 +363,17 @@ final class TokensModel {
         return (product != null ? product : clean(a.opt("provider")).isEmpty() ? "账号" : clean(a.opt("provider"))) + ("not_configured".equals(a.opt("status")) ? " 待连接" : " 身份待核实");
     }
     private static long at(Object v) { if (!(v instanceof String)) return -1; try { return Instant.parse((String) v).toEpochMilli(); } catch (RuntimeException e) { return -1; } }
+    /** Only a literal false stops collection; absent fields keep the legacy presentation. */
+    static boolean isCollectionPaused(JSONObject a) {
+        JSONObject collection = a == null ? null : a.optJSONObject("collection");
+        return collection != null && Boolean.FALSE.equals(collection.opt("enabled"));
+    }
+    /** Source time describes the saved reading; checkedAt and collection.changedAt are not reading times. */
+    static String lastReadingLine(JSONObject a, ZoneId zone) {
+        long seen = at(a.opt("sourceCollectedAt"));
+        if (seen < 0) seen = at(a.opt("lastSuccessAt"));
+        return "上次读数：" + (seen < 0 ? "未提供" : longTime(seen, zone));
+    }
     private static List<JSONObject> windows(JSONObject a) {
         List<JSONObject> out = new ArrayList<>(); JSONArray all = a.optJSONArray("windows");
         if (all != null) for (int i = 0; i < all.length(); i++) { JSONObject w = all.optJSONObject(i); if (w != null) out.add(w); }
@@ -368,6 +381,7 @@ final class TokensModel {
     }
     /** A cached Codex board still has to age its source and window readings between requests. */
     static String boardStatus(JSONObject account, long now) {
+        if (isCollectionPaused(account)) return "collection_paused";
         if (!"codex".equals(account.opt("product"))) return account.optString("status");
         return effectiveStatus(account, now);
     }
@@ -377,6 +391,7 @@ final class TokensModel {
     }
     /** Shared board/detail freshness: Codex also needs a recent source reading, independently of collection success. */
     static String effectiveStatus(JSONObject a, long now) {
+        if (isCollectionPaused(a)) return "collection_paused";
         String s = String.valueOf(a.opt("status"));
         if (!List.of("connected", "stale", "needs_auth", "unavailable", "not_configured").contains(s)) return "unavailable";
         if (!s.equals("connected")) return s;
@@ -396,6 +411,7 @@ final class TokensModel {
     }
     /** The big value in the tile's corner. Claude says 已更新 there, its balances follow below. */
     static String headline(JSONObject a, long now) {
+        if (isCollectionPaused(a)) return "已关闭采集";
         String status = effectiveStatus(a, now);
         if (!status.equals("connected")) return "unsupported".equals(a.opt("reason")) ? "暂无额度接口" : "duplicate".equals(a.opt("reason")) ? "重复账号" : status(status);
         if ("claude".equals(a.opt("product"))) return "已更新";
@@ -440,7 +456,7 @@ final class TokensModel {
             JSONObject credits = a.optJSONObject("credits"), cards = a.optJSONObject("resetCredits");
             String points = credits == null ? "未提供" : Boolean.TRUE.equals(credits.opt("unlimited")) ? "不限量" : credits.opt("remaining") instanceof Number ? number(((Number) credits.opt("remaining")).doubleValue()) : "未提供";
             return List.of(new String[] {historical && credits != null ? "上次 Points" : "Points 点数", points},
-                    new String[] {"重置卡", cards != null && cards.opt("available") instanceof Number ? ((Number) cards.opt("available")).intValue() + " 张" : "未提供"});
+                    new String[] {isCollectionPaused(a) ? "上次重置卡" : "重置卡", cards != null && cards.opt("available") instanceof Number ? ((Number) cards.opt("available")).intValue() + " 张" : "未提供"});
         }
         if ("claude".equals(a.opt("product"))) {
             List<String[]> out = new ArrayList<>(); JSONObject five = null, week = null;
@@ -469,6 +485,7 @@ final class TokensModel {
     /** Reset deadlines: Claude's 5-hour and weekly resets, otherwise the next reset of any window. */
     static List<String> resetLines(JSONObject a, ZoneId zone) { return resetLines(a, zone, System.currentTimeMillis()); }
     static List<String> resetLines(JSONObject a, ZoneId zone, long now) {
+        if (isCollectionPaused(a)) return List.of();
         if ("claude".equals(a.opt("product"))) {
             JSONObject five = null, week = null;
             for (Period p : boardWindows(a)) { if ("5 小时".equals(p.label)) five = p.window; if ("每周".equals(p.label)) week = p.window; }

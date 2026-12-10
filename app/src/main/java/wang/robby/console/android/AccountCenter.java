@@ -15,7 +15,7 @@ import java.util.List;
  */
 final class AccountCenter {
     private AccountCenter() {}
-    static final String STATUS = "account/status", DEVICES = "account/devices";
+    static final String STATUS = "account/status", DEVICES = "account/devices", DISPLAY_ZONE = "account/time-zone";
     static final String BOOTSTRAP = "bootstrap", TOKENS_CATALOG = "tokens/catalog", ENGINEERING_V2 = "engineering/v2";
     static final String TOKENS_DEVICES = "tokens/devices";
     static final String DISPATCH_OVERVIEW = "dispatch/overview", DISPATCH_CONTROL = "dispatch/control";
@@ -40,7 +40,7 @@ final class AccountCenter {
     static final int FOLD = 6;
 
     static boolean readRoute(String route) {
-        return route.equals(STATUS) || route.equals(DEVICES) || route.equals(PREFERENCES) || route.equals(APP_SECRETS)
+        return route.equals(STATUS) || route.equals(DISPLAY_ZONE) || route.equals(DEVICES) || route.equals(PREFERENCES) || route.equals(APP_SECRETS)
             || route.equals(TOKENS_DEVICES) || route.equals(DISPATCH_OVERVIEW) || route.equals(INFRA_SENTINEL)
             || route.equals(PROMPTS_LIBRARY) || route.equals(CLIPBOARD_MUTATION_STATE) || route.equals(CLIPBOARD_TRASH_STATE);
     }
@@ -52,8 +52,20 @@ final class AccountCenter {
     }
 
     static final class Passkey {
-        final String id, name, detail;
-        Passkey(String id, String name, String detail) { this.id = id; this.name = name; this.detail = detail; }
+        final String id, name, descriptors, createdAt, lastUsedAt;
+        final boolean warning;
+        Passkey(String id, String name, String descriptors, String createdAt, String lastUsedAt, boolean warning) {
+            this.id=id; this.name=name; this.descriptors=descriptors;
+            this.createdAt=createdAt; this.lastUsedAt=lastUsedAt; this.warning=warning;
+        }
+        String detail(ZoneId zone) {
+            List<String> parts=new ArrayList<>();
+            if (!descriptors.isEmpty()) parts.add(descriptors);
+            if (createdAt!=null) parts.add("添加于 "+day(createdAt,zone));
+            if (lastUsedAt!=null) parts.add("最近使用 "+day(lastUsedAt,zone));
+            if (warning) parts.add("检测到可能被复制");
+            return String.join(" · ",parts);
+        }
     }
     /** One bound account: its id (null from an older server, which cannot unbind one at a time) and when it was bound. */
     static final class Link {
@@ -66,7 +78,7 @@ final class AccountCenter {
         Social(String provider, String label, boolean available, boolean bound, String boundAt) { this.provider = provider; this.label = label; this.available = available; this.bound = bound; this.boundAt = boundAt; }
     }
     static final class Status {
-        String displayName; boolean canWrite, canSaveProfile;
+        String displayName, displayZoneHint; boolean canWrite, canSaveProfile;
         /** The account's signature: null when the server has none on record (or did not answer), "" when it was cleared. */
         String signature; boolean profileKnown;
         Boolean totp, passkeyBound; List<Passkey> passkeys; String settingsUrl = SETTINGS;
@@ -92,6 +104,7 @@ final class AccountCenter {
     }
     static Status status(JSONObject v, Bootstrap bootstrap) {
         Status s = new Status();
+        s.displayZoneHint = AccountDisplayZone.hint(v);
         if (bootstrap != null && bootstrap.securitySettingsUrl != null) s.settingsUrl = bootstrap.securitySettingsUrl;
         s.displayName = str(v, "displayName", TEXT); s.canWrite = Boolean.TRUE.equals(flag(v, "canWrite")); s.canSaveProfile = Boolean.TRUE.equals(flag(v, "canSaveProfile"));
         JSONObject profile = v.optJSONObject("profile");
@@ -137,10 +150,8 @@ final class AccountCenter {
         String attachment = str(p, "attachment", "platform|cross-platform");
         if ("platform".equals(attachment)) parts.add("设备内置"); else if ("cross-platform".equals(attachment)) parts.add("外部安全密钥");
         if (Boolean.TRUE.equals(flag(p, "backupState"))) parts.add("已同步");
-        String created = str(p, "createdAt", STAMP); if (created != null) parts.add("添加于 " + day(created));
-        String used = str(p, "lastUsedAt", STAMP); if (used != null) parts.add("最近使用 " + day(used));
-        if (Boolean.TRUE.equals(flag(p, "cloneWarning"))) parts.add("检测到可能被复制");
-        return new Passkey(id, name == null ? "未命名 Passkey" : name, String.join(" · ", parts));
+        return new Passkey(id, name == null ? "未命名 Passkey" : name, String.join(" · ",parts),
+                str(p,"createdAt",STAMP), str(p,"lastUsedAt",STAMP), Boolean.TRUE.equals(flag(p,"cloneWarning")));
     }
 
     static Devices devices(JSONObject v) {
@@ -156,21 +167,22 @@ final class AccountCenter {
 
     /** The asking device carries a 本机 badge beside its title, so the title itself only names the app. */
     static String deviceTitle(Device d) { return "ios".equals(d.client) ? "God for iOS" : "God for Android"; }
-    static String deviceDetail(Device d, Instant now) {
+    static String deviceDetail(Device d, Instant now, ZoneId zone) {
         List<String> parts = new ArrayList<>();
-        if (d.lastActiveAt != null) parts.add("最近活动 " + ago(d.lastActiveAt, now));
-        if (d.signedInAt != null) parts.add("登录于 " + day(d.signedInAt));
+        if (d.lastActiveAt != null) parts.add("最近活动 " + ago(d.lastActiveAt, now, zone));
+        if (d.signedInAt != null) parts.add("登录于 " + day(d.signedInAt,zone));
         return parts.isEmpty() ? "时间未知" : String.join(" · ", parts);
     }
 
-    static String day(String stamp) {
-        try { return DateTimeFormatter.ofPattern("yyyy-MM-dd").format(Instant.parse(stamp).atZone(ZoneId.systemDefault())); } catch (RuntimeException e) { return "未知"; }
+    static String day(String stamp, ZoneId zone) {
+        try { return DateTimeFormatter.ofPattern("yyyy-MM-dd").format(Instant.parse(stamp).atZone(zone)); } catch (RuntimeException e) { return "未知"; }
     }
-    static String ago(String stamp, Instant now) {
+    static String ago(String stamp, Instant now) { return ago(stamp, now, ZoneId.systemDefault()); }
+    private static String ago(String stamp, Instant now, ZoneId zone) {
         try {
             long s = Math.max(0, now.getEpochSecond() - Instant.parse(stamp).getEpochSecond());
             if (s < 120) return "刚刚"; if (s < 3600) return s / 60 + " 分钟前"; if (s < 86400) return s / 3600 + " 小时前";
-            if (s < 30 * 86400L) return s / 86400 + " 天前"; return day(stamp);
+            if (s < 30 * 86400L) return s / 86400 + " 天前"; return day(stamp, zone);
         } catch (RuntimeException e) { return "未知"; }
     }
 

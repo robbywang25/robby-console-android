@@ -13,12 +13,25 @@ public final class AccountCenterTest {
         + "\"social\":{\"apple\":{\"available\":true,\"bound\":true,\"boundAt\":\"2026-10-09T07:00:00Z\"},\"wechat\":{\"available\":false,\"bound\":false,\"boundAt\":null}},"
         + "\"email\":null,\"phone\":{\"available\":false,\"bound\":false}}";
 
+    @Test public void accountAndEngineeringEventsUseZoneButElapsedTimeKeepsItsDuration() throws Exception {
+        java.time.ZoneId sg=java.time.ZoneId.of("Asia/Singapore"), la=java.time.ZoneId.of("America/Los_Angeles");
+        String event="2026-03-07T16:30:00Z";
+        assertEquals("2026-03-08",AccountCenter.day(event,sg));
+        assertEquals("2026-03-07",AccountCenter.day(event,la));
+        assertEquals("2026/03/08 00:30",EngineeringModel.formatTime(event,sg));
+        assertEquals("2026/03/07 08:30",EngineeringModel.formatTime(event,la));
+        assertEquals("2026/03/08 01:59",EngineeringModel.formatTime("2026-03-08T09:59:00Z",la));
+        assertEquals("2026/03/08 03:01",EngineeringModel.formatTime("2026-03-08T10:01:00Z",la));
+        AccountCenter.Device d=new AccountCenter.Device("id","android",event,event,true);
+        assertTrue(AccountCenter.deviceDetail(d,Instant.parse("2026-03-07T16:37:00Z"),sg).startsWith("最近活动 7 分钟前"));
+        assertTrue(AccountCenter.deviceDetail(d,Instant.parse("2026-03-07T16:37:00Z"),la).startsWith("最近活动 7 分钟前"));
+    }
     @Test public void statusReadsWhatTheWebUserCenterShows() throws Exception {
         AccountCenter.Status s = AccountCenter.status(new JSONObject(STATUS));
         assertEquals("Robby", s.displayName); assertFalse(s.canWrite); assertTrue(s.unavailable.contains("email"));
         assertEquals(Boolean.TRUE, s.totp); assertEquals(2, s.passkeys.size());
-        assertEquals("Find X9 Ultra", s.passkeys.get(0).name); assertTrue(s.passkeys.get(0).detail.startsWith("设备内置 · 已同步 · 添加于 "));
-        assertEquals("未命名 Passkey", s.passkeys.get(1).name); assertTrue(s.passkeys.get(1).detail.contains("外部安全密钥")); assertTrue(s.passkeys.get(1).detail.contains("可能被复制"));
+        assertEquals("Find X9 Ultra", s.passkeys.get(0).name); assertTrue(s.passkeys.get(0).detail(java.time.ZoneId.systemDefault()).startsWith("设备内置 · 已同步 · 添加于 "));
+        assertEquals("未命名 Passkey", s.passkeys.get(1).name); assertTrue(s.passkeys.get(1).detail(java.time.ZoneId.systemDefault()).contains("外部安全密钥")); assertTrue(s.passkeys.get(1).detail(java.time.ZoneId.systemDefault()).contains("可能被复制"));
         assertEquals(2, s.social.size()); assertEquals("Apple", s.social.get(0).label); assertTrue(s.social.get(0).bound); assertFalse(s.social.get(1).available);
         assertNull("an unreadable part stays unknown", s.emailBound); assertEquals(Boolean.FALSE, s.phoneAvailable);
     }
@@ -46,8 +59,8 @@ public final class AccountCenterTest {
             + "{\"id\":\"00000000000000a2\",\"client\":\"web\",\"current\":false}]}"));
         assertTrue(d.currentFound); assertEquals(2, d.list.size()); assertEquals(1, AccountCenter.others(d));
         assertEquals("God for Android", AccountCenter.deviceTitle(d.list.get(0))); assertTrue(d.list.get(0).current); assertEquals("God for iOS", AccountCenter.deviceTitle(d.list.get(1)));
-        assertTrue(AccountCenter.deviceDetail(d.list.get(0), Instant.parse("2026-10-20T00:20:40Z")).startsWith("最近活动 7 分钟前 · 登录于 2026-10-"));
-        assertEquals("时间未知", AccountCenter.deviceDetail(d.list.get(1), Instant.now()));
+        assertTrue(AccountCenter.deviceDetail(d.list.get(0), Instant.parse("2026-10-20T00:20:40Z"), java.time.ZoneId.systemDefault()).startsWith("最近活动 7 分钟前 · 登录于 2026-10-"));
+        assertEquals("时间未知", AccountCenter.deviceDetail(d.list.get(1), Instant.now(), java.time.ZoneId.systemDefault()));
     }
 
     @Test public void agesReadLikeChat() {

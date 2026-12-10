@@ -6,6 +6,77 @@ import org.junit.Test;
 /** Token 额度 must never call an unknown or stale quota healthy, and must only warn about real waste. */
 public final class TokensModelTest {
     private static final long H = 3600_000L, NOW = 1_800_000_000_000L;
+    @Test public void stoppedCollectionOverridesFreshProviderReadingsAndWarnings() throws Exception {
+        org.json.JSONObject a = codexTile().put("collection", new org.json.JSONObject().put("enabled", false));
+        a.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 60)
+                .put("startsAt", iso(T - 6 * 24 * H - 12 * H)).put("resetsAt", iso(T + 12 * H));
+        assertTrue(TokensModel.isCollectionPaused(a));
+        assertEquals("collection_paused", TokensModel.boardStatus(a, T));
+        assertEquals("collection_paused", TokensModel.effectiveStatus(a, T));
+        assertEquals("已关闭采集", TokensModel.status(TokensModel.boardStatus(a, T)));
+        assertEquals("已关闭采集", TokensModel.headline(a, T));
+        assertEquals("上次读数：2026/10/17 09:59", TokensModel.boardExtras(a, true, T, SHANGHAI));
+        assertEquals("上次 Points", TokensModel.balances(a, T).get(0)[0]);
+        assertEquals("上次重置卡", TokensModel.balances(a, T).get(1)[0]);
+        assertNull("no waste reminder from a stopped reading", TokensModel.pace(a, T));
+        assertNull("no depletion prediction from a stopped reading", TokenForecast.summaryLine(a, SHANGHAI, T));
+        assertTrue(TokensModel.resetLines(a, SHANGHAI, T).isEmpty());
+        assertFalse("explicit calendar eligibility cannot revive stopped reset reminders",
+                TokensModel.calendarEligible(a.put("calendarEligible", true), null));
+        assertTrue(QuotaCalendar.build(java.util.List.of(a), SHANGHAI, T).events.isEmpty());
+        a.put("product", "claude").put("status", "needs_auth");
+        a.getJSONArray("windows").getJSONObject(0).put("id", "five_hour");
+        assertEquals("collection_paused", TokensModel.boardStatus(a, T));
+        assertEquals("已关闭采集", TokensModel.headline(a, T));
+        assertTrue(TokensModel.balances(a, T).get(0)[1].startsWith("上次 "));
+    }
+    @Test public void onlyLiteralFalseStopsCollectionAndMissingFieldKeepsLegacyDisplay() throws Exception {
+        org.json.JSONObject a = codexTile();
+        for (Object collection : new Object[]{org.json.JSONObject.NULL, new org.json.JSONObject(),
+                new org.json.JSONObject().put("enabled", true), new org.json.JSONObject().put("enabled", "false"),
+                new org.json.JSONObject().put("enabled", 0)}) {
+            a.put("collection", collection);
+            assertFalse(TokensModel.isCollectionPaused(a));
+            assertEquals("connected", TokensModel.boardStatus(a, T));
+            assertEquals("13%", TokensModel.headline(a, T));
+        }
+        a.remove("collection");
+        assertFalse(TokensModel.isCollectionPaused(a));
+        assertEquals("13%", TokensModel.headline(a, T));
+        a.put("collection", new org.json.JSONObject().put("enabled", false));
+        a.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 0);
+        org.json.JSONObject b = codexTile().put("id", "codex-2");
+        assertEquals("fixed account order ignores a stopped zero balance", java.util.List.of(a, b),
+                TokenAccountOrder.ordered(java.util.List.of(b, a)));
+        a.getJSONObject("collection").put("enabled", true);
+        assertEquals("connected", TokensModel.effectiveStatus(a, T));
+        assertEquals("0%", TokensModel.headline(a, T));
+    }
+    @Test public void stoppedReadingTimeUsesSourceThenSuccessAndNeverStopOrCheckTime() throws Exception {
+        org.json.JSONObject a = codexTile().put("sourceCollectedAt", "2026-10-16T23:30:00Z")
+                .put("checkedAt", iso(T)).put("collection", new org.json.JSONObject().put("enabled", false).put("changedAt", iso(T)));
+        assertEquals("上次读数：2026/10/17 07:30", TokensModel.lastReadingLine(a, SHANGHAI));
+        assertEquals("上次读数：2026/10/16 23:30", TokensModel.lastReadingLine(a, java.time.ZoneId.of("UTC")));
+        a.put("sourceCollectedAt", "invalid");
+        assertEquals("上次读数：2026/10/17 09:59", TokensModel.lastReadingLine(a, SHANGHAI));
+        a.remove("lastSuccessAt");
+        assertEquals("上次读数：未提供", TokensModel.lastReadingLine(a, SHANGHAI));
+        a.remove("windows");
+        assertEquals("已关闭采集", TokensModel.headline(a, T));
+    }
+    @Test public void stoppedCollectionDoesNotSendLowQuotaOrExpiringCardNotices() throws Exception {
+        org.json.JSONObject a = codexTile().put("collection", new org.json.JSONObject().put("enabled", false));
+        a.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 1);
+        a.getJSONObject("resetCredits").getJSONArray("cards").getJSONObject(0).put("id", "card-1").put("expiresAt", iso(T + H));
+        org.json.JSONObject payload = new org.json.JSONObject().put("accounts", new org.json.JSONArray().put(a));
+        Notices.Settings settings = new Notices.Settings(new java.util.HashSet<>(Notices.KINDS), 30, 10);
+        Notices.State state = new Notices.State(null);
+        assertTrue(Notices.quotas(payload, state, settings, T, SHANGHAI).isEmpty());
+        a.getJSONObject("collection").put("enabled", true);
+        java.util.List<Notices.Notice> resumed = Notices.quotas(payload, state, settings, T, SHANGHAI);
+        assertTrue(resumed.stream().anyMatch(n -> Notices.LOW.equals(n.kind)));
+        assertTrue(resumed.stream().anyMatch(n -> Notices.CARD.equals(n.kind)));
+    }
     @Test public void statusAndReasonsMatchTheWebAndIos() {
         assertEquals("已更新", TokensModel.status("connected"));
         assertEquals("待更新", TokensModel.status("stale"));
