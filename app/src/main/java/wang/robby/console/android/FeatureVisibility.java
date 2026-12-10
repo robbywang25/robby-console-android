@@ -1,6 +1,8 @@
 package wang.robby.console.android;
 
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Which features 功能 leaves out. A feature is hidden when the person hid it, or when it ships hidden by default
@@ -11,10 +13,20 @@ import java.util.*;
 final class FeatureVisibility {
     private FeatureVisibility() {}
     static final String HIDDEN = "hiddenFeatures", SHOWN = "shownFeatures";
+    private static final int MAX_IDS = 100;
+    private static final Pattern ID = Pattern.compile("[a-z0-9-]{1,40}");
 
     static Set<String> parse(String saved) {
         Set<String> out = new LinkedHashSet<>(); if (saved == null) return out;
-        for (String id : saved.split(",")) if (id.matches("[a-z0-9-]{1,40}")) out.add(id);
+        Matcher matcher = ID.matcher(saved);
+        for (int start = 0; start < saved.length() && out.size() < MAX_IDS; ) {
+            int end = saved.indexOf(',', start);
+            if (end < 0) end = saved.length();
+            int length = end - start;
+            if (length > 0 && length <= 40 && matcher.region(start, end).matches())
+                out.add(saved.substring(start, end));
+            start = end + 1;
+        }
         return out;
     }
     static String serialize(Set<String> ids) { return String.join(",", ids); }

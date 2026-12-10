@@ -33,6 +33,27 @@ public final class FeatureVisibilityTest {
         assertEquals("okx,market", FeatureVisibility.serialize(set("okx", "market")));
         assertTrue(FeatureVisibility.parse(null).isEmpty());
     }
+    @Test public void storageKeepsFirstHundredDistinctValidIds() {
+        Set<String> expected = new LinkedHashSet<>();
+        StringBuilder saved = new StringBuilder(",Bad Id,../x,UPPER,");
+        for (int i = 0; i < 105; i++) {
+            String id = "feature-" + i;
+            saved.append(id).append(",").append(id).append(",,bad_id,");
+            if (i < 100) expected.add(id);
+        }
+        assertEquals(new ArrayList<>(expected), new ArrayList<>(FeatureVisibility.parse(saved.toString())));
+    }
+    @Test public void storageSkipsOversizedSegmentsAndPreservesLengthBoundary() {
+        String longest = "a".repeat(40);
+        assertEquals(set("okx", longest, "market"), FeatureVisibility.parse(
+            "a".repeat(1_000_000) + ",okx," + longest + "," + longest + "a,market,"));
+        assertTrue(FeatureVisibility.parse("").isEmpty());
+        assertTrue(FeatureVisibility.parse(",,,").isEmpty());
+    }
+    @Test public void storageSerializationRoundTripsInInsertionOrder() {
+        Set<String> expected = set("market", "okx", "future-1");
+        assertEquals(new ArrayList<>(expected), new ArrayList<>(FeatureVisibility.parse(FeatureVisibility.serialize(expected))));
+    }
     @Test public void defaultHiddenFeaturesExistAndSayWhy() {
         for (String id : FeatureCatalog.DEFAULT_HIDDEN) {
             assertNotNull(id + " is in the catalog", FeatureCatalog.find(id));
