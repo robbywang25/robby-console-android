@@ -159,9 +159,19 @@ public final class ConsoleTheme {
         button.setBackground(ripple(shape(Color.TRANSPARENT,99),-1));button.setFocusable(true);button.setClickable(true);button.setContentDescription("说明");button.setStateDescription("已收起");
         box.addView(button,new LinearLayout.LayoutParams(dp(44),dp(44)));
         LinearLayout panel=new LinearLayout(context);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(12),dp(8),dp(12),dp(8));panel.setBackground(shape(soft,14));panel.setVisibility(View.GONE);
-        for(String n:notes){TextView t=text(n,12,false);t.setPadding(0,dp(2),0,dp(2));panel.addView(t);}
+        java.util.List<String> pendingNotes=new java.util.ArrayList<>(notes);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(dp(6),0,dp(6),0);box.addView(panel,lp);
-        button.setOnClickListener(v->{boolean show=panel.getVisibility()!=View.VISIBLE;panel.setVisibility(show?View.VISIBLE:View.GONE);button.setStateDescription(show?"已展开":"已收起");});
+        button.setOnClickListener(new View.OnClickListener(){
+            private boolean populated;
+            @Override public void onClick(View v){
+                boolean show=panel.getVisibility()!=View.VISIBLE;
+                if(show&&!populated){
+                    for(String n:pendingNotes){TextView t=text(n,12,false);t.setPadding(0,dp(2),0,dp(2));panel.addView(t);}
+                    populated=true;pendingNotes.clear();
+                }
+                panel.setVisibility(show?View.VISIBLE:View.GONE);button.setStateDescription(show?"已展开":"已收起");
+            }
+        });
         return box;
     }
     /** A symbol on a tinted adaptive-icon square, for launcher shortcuts. */
