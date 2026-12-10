@@ -118,6 +118,53 @@ public final class TokensModelTest {
         a.getJSONArray("windows").getJSONObject(0).put("resetsAt", iso(T));
         assertEquals("上次 Points 15", codexBoard(a, T));
     }
+    @Test public void codexBoardCoversAllowedDeniedUnknownExpiredAndZeroReadings() throws Exception {
+        org.json.JSONObject a = codexTile().put("sourceCollectedAt", iso(T));
+        a.remove("resetCredits");
+        a.getJSONObject("credits").put("remaining", 1250);
+        a.put("usageRoute", new org.json.JSONObject("{defaultAllowed:true,pointsAllowed:false}"));
+        assertEquals("connected", TokensModel.boardStatus(a, T));
+        assertEquals("套餐可用 · Points 1,250", codexBoard(a, T));
+        a.put("usageRoute", new org.json.JSONObject("{defaultAllowed:false,pointsAllowed:false,reserveAllowed:false}"));
+        assertEquals("a positive balance never permits Points", "无可用路径 · Points 1,250", codexBoard(a, T));
+        a.put("usageRoute", new org.json.JSONObject("{defaultAllowed:null,pointsAllowed:null,reserveAllowed:null}"));
+        for (Object unknown : new Object[]{org.json.JSONObject.NULL, "0", "unknown"}) {
+            a.getJSONObject("credits").put("remaining", unknown);
+            assertEquals("unknown balances are never coerced to zero", "使用路径待确认", codexBoard(a, T));
+        }
+        a.remove("credits");
+        assertEquals("missing balances are also unknown", "使用路径待确认", codexBoard(a, T));
+        a.put("usageRoute", new org.json.JSONObject("{defaultAllowed:false,pointsAllowed:true}"))
+                .put("credits", new org.json.JSONObject("{remaining:1250,unlimited:false}"));
+        assertEquals("expected route is separate from actual billing", "预计使用 Points · Points 1,250", codexBoard(a, T));
+        String before = a.toString();
+        assertEquals("stale", TokensModel.boardStatus(a, T + 120_001));
+        assertEquals("上次 Points 1,250", codexBoard(a, T + 120_001));
+        assertEquals("rendering must retain the original reading", before, a.toString());
+        a.getJSONObject("credits").put("remaining", 0);
+        assertEquals("a real zero remains visible without deciding permission", "预计使用 Points · Points 0", codexBoard(a, T));
+        a.getJSONObject("credits").put("remaining", org.json.JSONObject.NULL);
+        assertNull("an expired unknown balance never becomes zero or available", codexBoard(a, T + 120_001));
+    }
+    @Test public void codexBoardFreshnessBoundaryAgesSourceAndNeverTrustsMalformedDates() throws Exception {
+        org.json.JSONObject a = codexTile().put("lastSuccessAt", iso(T))
+                .put("usageRoute", new org.json.JSONObject("{defaultAllowed:true}"));
+        a.remove("credits"); a.remove("resetCredits");
+        a.put("sourceCollectedAt", iso(T - 120_000));
+        assertEquals("connected", TokensModel.boardStatus(a, T));
+        assertEquals("套餐可用", codexBoard(a, T));
+        assertEquals("stale", TokensModel.boardStatus(a, T + 1));
+        assertNull(codexBoard(a, T + 1));
+        for (Object date : new Object[]{org.json.JSONObject.NULL, "", "not-a-date", T, iso(T + 60_001)}) {
+            a.put("sourceCollectedAt", date);
+            assertEquals("unverified source date " + date, "stale", TokensModel.boardStatus(a, T));
+            assertNull("expired permissions are never advertised", codexBoard(a, T));
+        }
+        a.put("sourceCollectedAt", iso(T));
+        a.getJSONArray("windows").getJSONObject(0).put("resetsAt", iso(T));
+        assertEquals("a passed ordinary reset invalidates the permission reading", "stale", TokensModel.boardStatus(a, T));
+        assertNull(codexBoard(a, T));
+    }
     static final java.time.ZoneId SHANGHAI = java.time.ZoneId.of("Asia/Shanghai");
     static final long T = java.time.Instant.parse("2026-10-17T02:00:00Z").toEpochMilli();
     static String iso(long ms) { return java.time.Instant.ofEpochMilli(ms).toString(); }

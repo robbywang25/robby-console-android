@@ -57,6 +57,8 @@ final class MindBallPage {
         if (selected == null || !days.contains(selected)) selected = MindBall.today();
         JSONObject day = preview ? PreviewMode.mindBall() : MindBall.day(ctx, selected);
         if (days.size() > 1) dayChips(ctx, t, container, days);
+        String readError = MindBall.readError(day);
+        if (!readError.isEmpty()) { container.addView(t.info(List.of(readError))); return; }
         timeline(ctx, t, container, day);
         transcript(ctx, t, container, day);
     }
@@ -99,6 +101,10 @@ final class MindBallPage {
         JSONObject day = byDay.containsKey(today) ? byDay.get(today) : new JSONObject();
         control(ctx, t, parent, preview, day);
         todayCard(ctx, t, parent, day);
+        for (Map.Entry<String, JSONObject> entry : byDay.entrySet()) {
+            if (!entry.getKey().equals(today) && !MindBall.readError(entry.getValue()).isEmpty())
+                parent.addView(t.info(List.of(entry.getKey() + "：" + MindBall.readError(entry.getValue()))));
+        }
         MindBallBoard.Week week = MindBallBoard.week(byDay, LocalDate.now(ZoneId.systemDefault()));
         openTodos(ctx, t, parent, week);
         weekCard(ctx, t, parent, week);
@@ -107,6 +113,8 @@ final class MindBallPage {
         JSONObject tl = day.optJSONObject("timeline"); JSONArray segs = day.optJSONArray("segments"); JSONArray items = tl == null ? null : tl.optJSONArray("items");
         JSONObject marks = day.optJSONObject("done"); if (marks == null) marks = new JSONObject();
         LinearLayout c = t.card(parent); TextView h = t.text("今天", 15, true); h.setAccessibilityHeading(true); c.addView(h);
+        String readError = MindBall.readError(day);
+        if (!readError.isEmpty()) { c.addView(t.text(readError, 14, false)); return; }
         int events = 0, open = 0;
         if (items != null) for (int i = 0; i < items.length(); i++) { JSONObject it = items.optJSONObject(i); if (!"todo".equals(it.optString("kind"))) events++; else if (!marks.has(MindBall.todoKey(it))) open++; }
         LinearLayout figures = new LinearLayout(ctx); figures.setPadding(0, t.dp(10), 0, t.dp(4));

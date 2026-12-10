@@ -59,6 +59,7 @@ final class MindBall {
     static final String DEFAULT_ASR_URL = "https://api.siliconflow.cn/v1", DEFAULT_ASR_MODEL = "FunAudioLLM/SenseVoiceSmall";
     static final String DEEPSEEK_URL = "https://api.deepseek.com/chat/completions", DEFAULT_MODEL = "deepseek-flash";
     static final String KEY_DEEPSEEK = "deepseekKey", KEY_ASR = "asrKey";
+    private static final String READ_ERROR = "_localReadError", STORAGE_MESSAGE = "本机记录无法读写，已保留原文件";
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static final Object LOCK = new Object();
     private static Handler main;
@@ -146,6 +147,7 @@ final class MindBall {
     static String status(Context c) { return status(c, day(c, today())); }
     /** The same, from today's day already read. */
     static String status(Context c, JSONObject day) {
+        if (!readError(day).isEmpty()) return readError(day);
         List<String> parts = new ArrayList<>();
         JSONArray segs = day.optJSONArray("segments"); int n = segs == null ? 0 : segs.length();
         parts.add("今天 " + n + " 段 · " + minutes(segs) + " 分钟");
@@ -192,9 +194,15 @@ final class MindBall {
     }
     static JSONObject day(Context c, String day) {
         synchronized (LOCK) {
-            try { return readDay(c, day); } catch (IOException broken) { Log.w(TAG, "day_unreadable"); return new JSONObject(); }
+            try { return readDay(c, day); } catch (IOException broken) {
+                Log.w(TAG, "day_unreadable");
+                JSONObject unavailable = new JSONObject();
+                try { unavailable.put(READ_ERROR, true); } catch (JSONException impossible) { throw new IllegalStateException(impossible); }
+                return unavailable;
+            }
         }
     }
+    static String readError(JSONObject day) { return day.optBoolean(READ_ERROR) ? STORAGE_MESSAGE : ""; }
     /** A failed read is never an empty document on a write path: retain the original file for recovery. */
     private static JSONObject readDay(Context c, String day) throws IOException {
         File f = dayFile(c, day); if (!f.exists()) return new JSONObject();
@@ -305,14 +313,28 @@ final class MindBall {
         int round = epoch;
         // A key typed on another phone is used for this round already; the account is asked at most every half hour.
         AppSecretsSync.runIfDue(c, AppSecretsSync.ROUND_AGE);
+        processLocal(c, force, round, new Requests() {
+            public String key(String name) { return secret(c, name); }
+            public String transcribe(File audio, String key) throws IOException, JSONException { return MindBall.transcribe(asrUrl(c), asrModel(c), key, audio); }
+            public JSONObject summarize(String day, JSONArray segments, String key) throws IOException, JSONException { return MindBall.summarize(model(c), key, day, segments); }
+        });
+    }
+    /** Request boundary for synthetic local pipeline tests; the production wrapper still owns account sync and keys. */
+    interface Requests {
+        String key(String name);
+        String transcribe(File audio, String key) throws IOException, JSONException;
+        JSONObject summarize(String day, JSONArray segments, String key) throws IOException, JSONException;
+    }
+    static void processLocal(Context c, boolean force, int round, Requests requests) {
+        if (epoch != round) return;
         purge(c);
         String error = ""; int dropped = 0;
         List<String> transcribed = new ArrayList<>(); List<File> refused = new ArrayList<>();
         for (File f : pending(c)) {
             if (epoch != round) return;
-            String key = secret(c, KEY_ASR); if (key == null) { error = "未填写转写服务的 API Key，录音先留在手机上"; break; }
+            String key = requests.key(KEY_ASR); if (key == null) { error = "未填写转写服务的 API Key，录音先留在手机上"; break; }
             try {
-                String text = transcribe(asrUrl(c), asrModel(c), key, f).trim();
+                String text = requests.transcribe(f, key).trim();
                 String d = dayOf(startOf(f)); if (!text.isEmpty() && append(c, round, d, startOf(f), endOf(f), text)) transcribed.add(d);
                 f.delete();
                 // The service took this segment with the same settings, so the one it refused just before is an unusable file.
@@ -333,15 +355,15 @@ final class MindBall {
             catch (IOException broken) { if (error.isEmpty()) error = "整理失败：" + reason(broken); continue; }
             JSONArray segs = day.optJSONArray("segments"); if (segs == null || segs.length() == 0) continue;
             if (!summaryDue(force, d.equals(today), day, System.currentTimeMillis())) continue;
-            String key = secret(c, KEY_DEEPSEEK); if (key == null) { if (error.isEmpty()) error = "未填写 DeepSeek API Key，暂不能整理时间线"; break; }
+            String key = requests.key(KEY_DEEPSEEK); if (key == null) { if (error.isEmpty()) error = "未填写 DeepSeek API Key，暂不能整理时间线"; break; }
             try {
-                JSONObject timeline = summarize(model(c), key, d, segs);
+                JSONObject timeline = requests.summarize(d, segs, key);
                 if (!saveSummary(c, round, d, day, timeline, System.currentTimeMillis())) return;
             } catch (JSONException e) { if (error.isEmpty()) error = "整理失败：" + reason(e); }
             // The key, the balance or the network: the other days would fail the same way, so they wait for the next round.
             catch (IOException e) { if (error.isEmpty()) error = "整理失败：" + reason(e); break; }
         }
-        prefs(c).edit().putString("lastError", error).apply();
+        synchronized (LOCK) { if (epoch == round) prefs(c).edit().putString("lastError", error).apply(); }
     }
     /** False when 清除全部 came after the round began: the text is dropped with everything else. */
     static boolean append(Context c, int round, String d, long start, long end, String text) throws IOException, JSONException {
@@ -403,7 +425,7 @@ final class MindBall {
         return pendingSummarySegments(day) > 0 && (force || !today || now - day.optLong("summarizedAt", 0) >= SUMMARY_INTERVAL);
     }
     static String reason(Exception e) {
-        if (e instanceof StorageError) return "本机记录无法读写，已保留原文件";
+        if (e instanceof StorageError) return STORAGE_MESSAGE;
         if (e instanceof HttpError) {
             int s = ((HttpError) e).status;
             return switch (s) { case 401, 403 -> "API Key 无效或没有权限"; case 402 -> "账户余额不足"; case 413 -> "录音文件过大"; case 429 -> "请求过于频繁，稍后自动重试"; default -> s >= 500 ? "服务暂不可用（HTTP " + s + "）" : "请求被拒绝（HTTP " + s + "）"; };
