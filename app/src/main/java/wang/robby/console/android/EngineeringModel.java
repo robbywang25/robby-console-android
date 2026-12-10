@@ -9,6 +9,7 @@ import android.view.Gravity;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -26,6 +27,7 @@ import org.json.JSONObject;
  */
 final class EngineeringModel {
     private EngineeringModel() {}
+    private static final int MAX_ITEMS = 1000;
     private static final Set<String> ALLOWED_OWNERS = Set.of("robbywang25", "robbyisrobby");
     private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.SIMPLIFIED_CHINESE);
 
@@ -78,7 +80,6 @@ final class EngineeringModel {
         int schema = payload.optInt("schemaVersion", 1);
         JSONObject coverage = payload.optJSONObject("coverage");
         boolean truncated = coverage != null && Boolean.TRUE.equals(coverage.opt("truncated"));
-        int returned = coverage == null ? 0 : coverage.optInt("returnedItems", 0);
 
         List<Repo> repos = new ArrayList<>();
         JSONArray repoArr = payload.optJSONArray("repositoryIndex");
@@ -100,8 +101,10 @@ final class EngineeringModel {
 
         List<Item> items = new ArrayList<>();
         JSONArray itemArr = payload.optJSONArray("items");
+        int responseItems = itemArr == null ? 0 : itemArr.length();
+        truncated |= responseItems > MAX_ITEMS;
         if (itemArr != null) {
-            for (int i = 0; i < itemArr.length() && i < 1000; i++) {
+            for (int i = 0; i < itemArr.length() && i < MAX_ITEMS; i++) {
                 JSONObject it = itemArr.optJSONObject(i);
                 if (it == null) continue;
                 String id = clean(it.optString("id", ""));
@@ -119,7 +122,18 @@ final class EngineeringModel {
                 ));
             }
         }
-        return new Model(schema, truncated, returned > 0 ? returned : items.size(), repos, items);
+        return new Model(schema, truncated, returnedItems(coverage, responseItems), repos, items);
+    }
+
+    private static int returnedItems(JSONObject coverage, int fallback) {
+        Object value = coverage == null ? null : coverage.opt("returnedItems");
+        if (value instanceof Number) {
+            try {
+                int count = new BigDecimal(value.toString()).intValueExact();
+                if (count >= 0) return count;
+            } catch (ArithmeticException | NumberFormatException ignored) { }
+        }
+        return fallback;
     }
 
     static List<Item> filterItems(Model model, String repoFilter) {
