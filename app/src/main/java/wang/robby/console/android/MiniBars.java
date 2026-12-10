@@ -14,14 +14,18 @@ import android.view.View;
 @SuppressLint("ViewConstructor") // Built in code with its values; never inflated from XML.
 final class MiniBars extends View {
     private final double[] values; private final Paint bar = new Paint(Paint.ANTI_ALIAS_FLAG), base = new Paint(Paint.ANTI_ALIAS_FLAG); private final RectF r = new RectF();
+    private final MiniBarsRange range;
     private final int highlight;
     MiniBars(Context context, double[] values, int color, int faint, String description) {
-        super(context); this.values = values; bar.setColor(color); base.setColor(faint); base.setStrokeWidth(1f); highlight = color;
+        super(context);
+        // Own the samples so their cached scale stays valid for every redraw.
+        this.values = values.clone(); range = new MiniBarsRange(this.values);
+        bar.setColor(color); base.setColor(faint); base.setStrokeWidth(1f); highlight = color;
         setContentDescription(description); setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
     }
     @Override protected void onDraw(Canvas c) {
         int n = values.length; if (n == 0) return;
-        double max = 0; for (double v : values) if (!Double.isNaN(v)) max = Math.max(max, v);
+        double max = range.max;
         float w = getWidth() - getPaddingLeft() - getPaddingRight(), h = getHeight() - getPaddingTop() - getPaddingBottom();
         float slot = w / n, gap = Math.min(slot * 0.28f, 6f), left = getPaddingLeft(), bottom = getPaddingTop() + h;
         c.drawLine(left, bottom, left + w, bottom, base);

@@ -13,4 +13,38 @@ public final class MarketChangeTest {
         assertNull(MarketChange.text(n, "missing")); assertNull(MarketChange.text(n, "text")); assertEquals(0, MarketChange.direction(n, "text"));
         assertEquals("涨跌 上涨 1.23% · 今年以来 下跌 5.28%", MarketChange.speakable("涨跌 ▲ 1.23% · 今年以来 ▼ 5.28%"));
     }
+
+    @Test public void formattedLengthIncludesTheArrowAndRoundingCarry() throws Exception {
+        for (double sign : new double[] { 1, -1 }) {
+            JSONObject n = new JSONObject().put("edge", sign * 999999.99)
+                    .put("roundedInside", sign * 999999.994)
+                    .put("roundedOutside", sign * 999999.999)
+                    .put("outside", sign * 1000000);
+            String expected = (sign > 0 ? "▲ " : "▼ ") + "999999.99%";
+            assertEquals(12, expected.length());
+            assertEquals(expected, MarketChange.text(n, "edge"));
+            assertEquals(expected, MarketChange.text(n, "roundedInside"));
+            assertNull(MarketChange.text(n, "roundedOutside"));
+            assertNull(MarketChange.text(n, "outside"));
+        }
+    }
+
+    @Test public void extremeFiniteChangesAreOmitted() throws Exception {
+        for (double value : new double[] { Double.MAX_VALUE, -Double.MAX_VALUE, 1e100, -1e100 }) {
+            assertNull(MarketChange.text(new JSONObject().put("change", value), "change"));
+        }
+    }
+
+    @Test public void nonFiniteAndMissingChangesAreOmitted() throws Exception {
+        // JSONObject.put rejects non-finite doubles, so model an untrusted Number at the boundary.
+        for (double value : new double[] { Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY }) {
+            JSONObject n = new JSONObject() {
+                @Override public Object opt(String key) { return value; }
+            };
+            assertNull(MarketChange.text(n, "change"));
+        }
+        assertNull(MarketChange.text(new JSONObject().put("change", JSONObject.NULL), "change"));
+        assertNull(MarketChange.text(new JSONObject(), "change"));
+        assertEquals("0.00%", MarketChange.text(new JSONObject().put("change", -0.0), "change"));
+    }
 }
