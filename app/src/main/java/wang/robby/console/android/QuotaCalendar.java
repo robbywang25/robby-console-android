@@ -32,10 +32,12 @@ final class QuotaCalendar {
     }
     static final class Model {
         final List<Event> events; final LocalDate today; final ZoneId zone; final int accounts, missingAccounts, missingWindows;
+        private final Map<LocalDate, List<Event>> eventsByDay = new HashMap<>();
         Model(List<Event> events, LocalDate today, ZoneId zone, int accounts, int missingAccounts, int missingWindows) {
             this.events = events; this.today = today; this.zone = zone; this.accounts = accounts; this.missingAccounts = missingAccounts; this.missingWindows = missingWindows;
+            for (Event e : events) eventsByDay.computeIfAbsent(e.day, ignored -> new ArrayList<>()).add(e);
         }
-        List<Event> on(LocalDate day) { List<Event> out = new ArrayList<>(); for (Event e : events) if (e.day.equals(day)) out.add(e); return out; }
+        List<Event> on(LocalDate day) { return new ArrayList<>(eventsByDay.getOrDefault(day, Collections.emptyList())); }
         List<Event> in(YearMonth month) { List<Event> out = new ArrayList<>(); for (Event e : events) if (YearMonth.from(e.day).equals(month)) out.add(e); return out; }
     }
 

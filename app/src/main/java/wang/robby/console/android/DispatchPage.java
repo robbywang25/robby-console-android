@@ -14,6 +14,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.net.URI;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -32,6 +33,7 @@ import org.json.JSONObject;
 final class DispatchPage {
     private DispatchPage() {}
     private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("MM/dd HH:mm", Locale.SIMPLIFIED_CHINESE);
+    private static final int UNKNOWN_COUNT = -1;
 
     interface Host {
         void dispatchControl(JSONObject body, Runnable onDone, Consumer<String> onError);
@@ -93,7 +95,9 @@ final class DispatchPage {
     static final class Model {
         final String status, webUrl, host, version, mode, seenAt;
         final boolean partial, online, running, paused;
-        final int queue, totalAgents, onlineAgents, workingAgents, activeClaims, blockedClaims, reviewClaims, pendingCommands;
+        final int queue;
+        // Summary counts use UNKNOWN_COUNT when the response omits a valid nonnegative integer.
+        final int totalAgents, onlineAgents, workingAgents, activeClaims, blockedClaims, reviewClaims, pendingCommands;
         final List<Machine> machines;
         final List<Agent> agents;
         final List<Claim> inProgress, blocked, recentCompleted;
@@ -145,13 +149,13 @@ final class DispatchPage {
         String seenAt = disp == null ? "" : clean(disp.optString("seenAt", ""));
 
         JSONObject sum = root.optJSONObject("summary");
-        int totalAgents = sum == null ? 0 : sum.optInt("totalAgents", 0);
-        int onlineAgents = sum == null ? 0 : sum.optInt("onlineAgents", 0);
-        int workingAgents = sum == null ? 0 : sum.optInt("workingAgents", 0);
-        int activeClaims = sum == null ? 0 : sum.optInt("activeClaims", 0);
-        int blockedClaims = sum == null ? 0 : sum.optInt("blockedClaims", 0);
-        int reviewClaims = sum == null ? 0 : sum.optInt("reviewClaims", 0);
-        int pendingCommands = sum == null ? 0 : sum.optInt("pendingCommands", 0);
+        int totalAgents = summaryCount(sum, "totalAgents");
+        int onlineAgents = summaryCount(sum, "onlineAgents");
+        int workingAgents = summaryCount(sum, "workingAgents");
+        int activeClaims = summaryCount(sum, "activeClaims");
+        int blockedClaims = summaryCount(sum, "blockedClaims");
+        int reviewClaims = summaryCount(sum, "reviewClaims");
+        int pendingCommands = summaryCount(sum, "pendingCommands");
 
         List<Machine> machines = new ArrayList<>();
         JSONArray mArr = root.optJSONArray("machines");
@@ -189,6 +193,26 @@ final class DispatchPage {
         return new Model(status, partial, webUrl, online, running, paused, host, version, mode, queue, seenAt,
             totalAgents, onlineAgents, workingAgents, activeClaims, blockedClaims, reviewClaims, pendingCommands,
             machines, agents, inProgress, blocked, completed);
+    }
+
+    private static int summaryCount(JSONObject summary, String key) {
+        Object value = summary == null ? null : summary.opt(key);
+        if (!(value instanceof Number)) return UNKNOWN_COUNT;
+        try {
+            int count = new BigDecimal(value.toString()).intValueExact();
+            return count >= 0 ? count : UNKNOWN_COUNT;
+        } catch (NumberFormatException | ArithmeticException e) {
+            return UNKNOWN_COUNT;
+        }
+    }
+
+    static String countText(int count) { return count < 0 ? "未知" : String.valueOf(count); }
+
+    static String agentCountText(Model m) { return countText(m.workingAgents) + " / " + countText(m.totalAgents); }
+
+    static String cardSummary(Model m) {
+        return "Agent " + countText(m.workingAgents) + "/" + countText(m.totalAgents) + " 工作中 · 进行中 " + countText(m.activeClaims)
+            + (m.blockedClaims != 0 ? " · 阻塞 " + countText(m.blockedClaims) : "");
     }
 
     private static List<Claim> parseClaims(JSONArray arr) {
@@ -268,10 +292,7 @@ final class DispatchPage {
         big.setTextColor(m.paused ? theme.warning : m.online ? theme.success : theme.danger);
         big.setPadding(0, theme.dp(8), 0, 0);
         shell.addView(big);
-        TextView cap = theme.text(
-            "Agent " + m.workingAgents + "/" + m.totalAgents + " 工作中 · 进行中 " + m.activeClaims
-                + (m.blockedClaims > 0 ? " · 阻塞 " + m.blockedClaims : ""),
-            12, false);
+        TextView cap = theme.text(cardSummary(m), 12, false);
         cap.setTextColor(theme.muted);
         cap.setPadding(0, theme.dp(2), 0, 0);
         shell.addView(cap);
@@ -326,10 +347,10 @@ final class DispatchPage {
 
         LinearLayout metricRow = new LinearLayout(ctx);
         metricRow.setPadding(0, theme.dp(10), 0, 0);
-        addMetric(theme, metricRow, "Agent", m.workingAgents + " / " + m.totalAgents);
-        addMetric(theme, metricRow, "进行中", String.valueOf(m.activeClaims));
-        addMetric(theme, metricRow, "阻塞", String.valueOf(m.blockedClaims));
-        addMetric(theme, metricRow, "待审", String.valueOf(m.reviewClaims));
+        addMetric(theme, metricRow, "Agent", agentCountText(m));
+        addMetric(theme, metricRow, "进行中", countText(m.activeClaims));
+        addMetric(theme, metricRow, "阻塞", countText(m.blockedClaims));
+        addMetric(theme, metricRow, "待审", countText(m.reviewClaims));
         hero.addView(metricRow);
 
         LinearLayout actions = new LinearLayout(ctx);
