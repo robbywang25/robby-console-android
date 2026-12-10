@@ -457,7 +457,7 @@ public final class FeatureRenderer {
         }
         empty(u, p, "sites", "暂无统计站点");
     }
-    /** Mirrors the OpenAI web page: period figures, the daily token trend, the 7-day insight block, then models. */
+    /** Period figures, daily tokens, 7-day insights, then model and sanitized project usage. */
     private static void openai(UI u, JSONObject p) {
         JSONObject totals = obj(p, "totals"), cost = obj(obj(p, "costStatus"), "total"), ins = obj(p, "insights");
         String days = number(p, "periodDays");
@@ -485,6 +485,10 @@ public final class FeatureRenderer {
         LinearLayout g = u.list("模型用量");
         for (JSONObject n : rows(p, "models")) u.item(g, s(n, "label"), unit(n, "requests", " 次请求"), "输入 " + number(n, "inputTokens") + " / 输出 " + number(n, "outputTokens"));
         empty(u, p, "models", "暂无模型用量");
+        OpenAIUsageProjection usage = OpenAIUsageProjection.from(p);
+        g = u.list("项目用量排行");
+        for (OpenAIUsageProjection.Project project : usage.projects) u.item(g, project.label, project.usage(), project.summary());
+        if (usage.projects.isEmpty()) u.note(g, OpenAIUsageProjection.NONE);
         // apiKeys and raw identifiers are deliberately never rendered.
     }
     /** "12,345 · 上升 18%" for one 7-day insight; unavailable comparisons say so instead of showing zero. */
@@ -537,6 +541,10 @@ public final class FeatureRenderer {
                 MarketChange.append(meta, "涨跌", n, "changePct", u.theme); MarketChange.append(meta, "今年以来", n, "ytdPct", u.theme);
                 if (n.has("updatedAt")) { if (meta.length() > 0) meta.append(" · "); meta.append("行情 ").append(date(n, "updatedAt")); }
                 u.item(g, s(n, "label"), number(n, "price") + (n.has("currency") ? " " + s(n, "currency") : ""), meta); } }
+        MarketHistoryProjection history = MarketHistoryProjection.from(p);
+        LinearLayout trend = u.card("近 7 日走势");
+        if (history.series.isEmpty()) u.note(trend, history.status);
+        for (MarketHistoryProjection.Series series : history.series) u.marketTrend(trend, series);
         for (JSONObject group : rows(p, "aiUpstream")) { LinearLayout c = u.card(s(group, "name")); for (JSONObject n : rows(group, "companies"))
             u.row(c, s(n, "name"), Boolean.TRUE.equals(n.opt("quoteAvailable")) ? number(n, "price") + " " + s(n, "currency") : "暂无报价"); }
         u.explain(s(obj(p, "disclaimer"), "text"));
@@ -1193,6 +1201,18 @@ public final class FeatureRenderer {
             LinearLayout axis=new LinearLayout(context);TextView a=text(first,11,false);a.setTextColor(theme.faint);axis.addView(a,new LinearLayout.LayoutParams(0,-2,1));
             TextView m=text("最高 "+f.format(peak),11,false);m.setTextColor(theme.faint);m.setGravity(Gravity.CENTER);axis.addView(m,new LinearLayout.LayoutParams(0,-2,1));
             TextView b=text(last,11,false);b.setTextColor(theme.faint);b.setGravity(Gravity.END);axis.addView(b,new LinearLayout.LayoutParams(0,-2,1));axis.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);c.addView(axis);
+        }
+        void marketTrend(LinearLayout c,MarketHistoryProjection.Series series){
+            subhead(c,series.label);
+            TextView summary=text(series.description,12,false);summary.setTextColor(series.stale?theme.warning:theme.muted);c.addView(summary);
+            if(!series.drawable)return;
+            MiniSparkline line=new MiniSparkline(context,series.values,theme.accent,theme.line,series.label+"，"+series.description);
+            // The chart owns the spoken summary; the visible text is repeated only for sighted readers.
+            summary.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(56));lp.topMargin=dp(4);c.addView(line,lp);
+            LinearLayout axis=new LinearLayout(context);TextView first=text(series.startLabel,11,false);first.setTextColor(theme.faint);axis.addView(first,new LinearLayout.LayoutParams(0,-2,1));
+            TextView last=text(series.endLabel,11,false);last.setTextColor(theme.faint);last.setGravity(Gravity.END);axis.addView(last,new LinearLayout.LayoutParams(0,-2,1));
+            axis.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);c.addView(axis);
         }
         /** Large figure with a one-line caption under it, for 看板 cards. */
         void big(CharSequence value,String caption){TextView v=text("",24,true);v.setText(value);v.setPadding(0,dp(8),0,0);root.addView(v);TextView c=text(caption,12,false);c.setPadding(0,dp(1),0,0);root.addView(c);}
