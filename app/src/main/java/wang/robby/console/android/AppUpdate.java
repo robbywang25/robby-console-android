@@ -12,6 +12,8 @@ import java.io.*;
 import java.net.URL;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.HttpsURLConnection;
@@ -88,6 +90,10 @@ final class AppUpdate {
                 if (sumsName.equals(a.optString("name"))) { sumsUrl = assetUrl(a); sumsMirror = a.optString("browser_download_url", null); } }
             if (apkUrl == null || sumsUrl == null || size <= 0 || size > MAX_APK) continue;
             String date = r.optString("published_at", ""); date = date.length() >= 10 ? date.substring(0, 10) : "";
+            if (!date.isEmpty()) {
+                try { LocalDate.parse(date); }
+                catch (DateTimeParseException e) { date = ""; }
+            }
             out.add(new Release(v, theme(r.optString("name", null), v), summary(r.optString("body", "")), date, apkName, apkUrl, size, sumsUrl, apkMirror, sumsMirror));
         }
         return out;

@@ -3,6 +3,8 @@ package wang.robby.console.android;
 import static org.junit.Assert.*;
 import java.net.URL;
 import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.Test;
 
 /** The pure decisions behind in-app update: which release, which bytes, which hosts. */
@@ -57,6 +59,43 @@ public final class AppUpdateTest {
         assertNull(AppUpdate.accept(new URL("https://release-assets.githubusercontent.com/x")));
         assertEquals("no API address: the download link is used", "https://github.com/x",
             AppUpdate.assetUrl(new org.json.JSONObject("{\"url\":\"https://example.com/a\",\"browser_download_url\":\"https://github.com/x\"}")));
+    }
+    private static void assertPublishedDate(Object publishedAt, String expected) throws Exception {
+        JSONObject release = new JSONObject().put("tag_name", "v0.21.1").put("name", "v0.21.1 · Update")
+            .put("body", "Release summary").put("published_at", publishedAt)
+            .put("assets", new JSONArray()
+                .put(new JSONObject().put("name", "robby-console-android-0.21.1.apk").put("size", 500000)
+                    .put("browser_download_url", "https://github.com/a/b/app.apk"))
+                .put(new JSONObject().put("name", "SHA256SUMS-0.21.1.txt")
+                    .put("browser_download_url", "https://github.com/a/b/sums.txt")));
+        List<AppUpdate.Release> parsed = AppUpdate.parse(new JSONArray().put(release).toString());
+        assertEquals(1, parsed.size());
+        AppUpdate.Release r = parsed.get(0);
+        assertEquals(String.valueOf(publishedAt), expected, r.date);
+        assertEquals("0.21.1", r.version);
+        assertEquals("Update", r.title);
+        assertEquals("Release summary", r.summary);
+        assertEquals("https://github.com/a/b/app.apk", r.apkUrl);
+        assertEquals("https://github.com/a/b/sums.txt", r.sumsUrl);
+    }
+    @Test public void missingPublishedDatesKeepTheRelease() throws Exception {
+        assertPublishedDate(null, "");
+        assertPublishedDate("", "");
+        assertPublishedDate("2026-02", "");
+        assertPublishedDate(JSONObject.NULL, "");
+    }
+    @Test public void malformedPublishedDatesKeepTheReleaseWithoutADate() throws Exception {
+        for (String date : new String[] {"not-a-dateT00:00:00Z", "2026/02/28T00:00:00Z", "2026-2-28T00:00:00Z"})
+            assertPublishedDate(date, "");
+    }
+    @Test public void impossiblePublishedDatesKeepTheReleaseWithoutADate() throws Exception {
+        for (String date : new String[] {"2026-02-31T00:00:00Z", "2026-02-29T00:00:00Z", "2026-13-01T00:00:00Z", "2026-01-00T00:00:00Z"})
+            assertPublishedDate(date, "");
+    }
+    @Test public void validPublishedDatesKeepTheirCalendarDate() throws Exception {
+        assertPublishedDate("2026-10-19T00:00:00Z", "2026-10-19");
+        assertPublishedDate("2024-02-29T23:59:59Z", "2024-02-29");
+        assertPublishedDate("2026-12-31", "2026-12-31");
     }
     @Test public void titleAndSummaryAreShortPlainText() {
         assertEquals("Liquid Glass 外观与更新记录", AppUpdate.theme("v0.4.0 · Liquid Glass 外观与更新记录", "0.4.0"));

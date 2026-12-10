@@ -36,6 +36,33 @@ public final class MindBallTest {
         assertEquals(200, items.length());
         assertEquals(81, items.getJSONObject(0).getString("title").length());
     }
+    private static void assertDue(String due, String expected) throws Exception {
+        JSONObject input = new JSONObject().put("summary", "Summary").put("items", new JSONArray().put(new JSONObject()
+            .put("time", "09:30").put("kind", "todo").put("title", "Send report").put("detail", "Keep detail").put("due", due)));
+        JSONObject timeline = MindBall.parseTimeline(input.toString());
+        assertEquals("Summary", timeline.getString("summary"));
+        JSONArray items = timeline.getJSONArray("items");
+        assertEquals(1, items.length());
+        JSONObject item = items.getJSONObject(0);
+        assertEquals(String.valueOf(due), expected, item.getString("due"));
+        assertEquals("09:30", item.getString("time"));
+        assertEquals("todo", item.getString("kind"));
+        assertEquals("Send report", item.getString("title"));
+        assertEquals("Keep detail", item.getString("detail"));
+    }
+    @Test public void dueKeepsRealDatesAndValidTimes() throws Exception {
+        for (String due : new String[] {"2024-02-29", "2000-02-29", "2026-02-28", "2024-02-29 00:00", "2026-12-31 23:59", "2026-10-23 18:00"})
+            assertDue(due, due);
+    }
+    @Test public void dueDropsImpossibleDatesWithoutLosingTheTodo() throws Exception {
+        for (String due : new String[] {"2026-02-31", "2026-02-29", "1900-02-29", "2026-13-01", "2026-00-01", "2026-01-00", "2026-04-31",
+                "2026-02-31 18:00", "2026-02-29 00:00", "2026-13-01 23:59"})
+            assertDue(due, "");
+    }
+    @Test public void dueDropsMissingMalformedDatesAndInvalidTimes() throws Exception {
+        for (String due : new String[] {null, "", "tomorrow", "2026-2-28", "2026/02/28", "2026-02-28 24:00", "2026-02-28 23:60", "2026-02-28 9:30", "2026-02-28T09:30"})
+            assertDue(due, "");
+    }
     @Test(expected = org.json.JSONException.class) public void nonJsonReplyIsAnError() throws Exception { MindBall.parseTimeline("好的，以下是时间线"); }
 
     @Test public void transcriptNamesTheDateAndEachSegmentsTimes() throws Exception {
