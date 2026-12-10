@@ -335,6 +335,52 @@ public final class TokensModelTest {
         assertEquals(java.util.List.of("5 小时重置：10/18 03:49", "每周重置：10/22 05:59"), TokensModel.resetLines(claude, SHANGHAI, T));
         assertEquals("重置卡明细暂未读取", TokensModel.cards(claude, SHANGHAI, T).notes.get(0));
     }
+    @Test public void cardsWithoutCountOrDetailsStayUnknown() throws Exception {
+        for (boolean emptyList : new boolean[] {false, true}) {
+            org.json.JSONObject data = new org.json.JSONObject();
+            if (emptyList) data.put("cards", new org.json.JSONArray());
+            org.json.JSONObject account = codexTile().put("resetCredits", data);
+            assertEquals(java.util.List.of("重置卡数量未提供"), TokensModel.cards(account, SHANGHAI, T).notes);
+            assertTrue(TokensModel.cards(account, SHANGHAI, T).items.isEmpty());
+            assertNull(TokensModel.cards(account, SHANGHAI, T).pending);
+        }
+    }
+
+    @Test public void cardsWithInvalidCountsStayUnknown() throws Exception {
+        for (Object count : new Object[] {JSONObjectNull(), "0", "invalid", true, -1, 0.5, 2147483648L,
+                new java.math.BigDecimal("1.0000000000000000001"), new java.math.BigDecimal("-1e-400")}) {
+            org.json.JSONObject account = codexTile().put("resetCredits", new org.json.JSONObject().put("available", count));
+            assertEquals("count=" + count, java.util.List.of("重置卡数量未提供"), TokensModel.cards(account, SHANGHAI, T).notes);
+        }
+    }
+
+    @Test public void cardsWithKnownCountsKeepZeroAndPositiveWording() throws Exception {
+        org.json.JSONObject data = new org.json.JSONObject().put("available", 0);
+        org.json.JSONObject account = codexTile().put("resetCredits", data);
+        assertEquals(java.util.List.of("暂无可用卡片"), TokensModel.cards(account, SHANGHAI, T).notes);
+        data.put("available", 2);
+        assertEquals(java.util.List.of("共有 2 张，逐张明细暂未读取"), TokensModel.cards(account, SHANGHAI, T).notes);
+    }
+
+    @Test public void missingCardCountPreservesDetailsAndOwnerObservation() throws Exception {
+        org.json.JSONObject account = codexTile();
+        account.getJSONObject("resetCredits").remove("available");
+        TokensModel.Cards cards = TokensModel.cards(account, SHANGHAI, T);
+        assertEquals(1, cards.items.size());
+        assertEquals("未使用", cards.items.get(0)[1]);
+        assertNull(cards.pending);
+        for (boolean keepDetails : new boolean[] {false, true}) {
+            org.json.JSONObject owner = observedClaude("owner-confirmed");
+            org.json.JSONObject data = owner.getJSONObject("reportedResetCredits");
+            data.remove("available");
+            if (!keepDetails) data.remove("cards");
+            TokensModel.Cards observed = TokensModel.cards(owner, SHANGHAI, T);
+            assertEquals(keepDetails ? java.util.List.of() : java.util.List.of("重置卡数量未提供"), observed.notes);
+            assertEquals(keepDetails ? 1 : 0, observed.items.size());
+            assertNull(observed.pending);
+        }
+    }
+
     @Test public void identityPaceSectionsAndOrder() throws Exception {
         org.json.JSONObject today = new org.json.JSONObject().put("id", "today-cn").put("provider", "TodayAI").put("product", "today-cn").put("label", "TodayAI 中国版").put("status", "connected")
                 .put("profile", new org.json.JSONObject().put("name", "手机尾号 5320")).put("monthlyCost", JSONObjectNull())

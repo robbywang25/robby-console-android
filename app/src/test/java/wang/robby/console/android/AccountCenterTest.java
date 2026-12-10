@@ -63,6 +63,25 @@ public final class AccountCenterTest {
         assertEquals("时间未知", AccountCenter.deviceDetail(d.list.get(1), Instant.now(), java.time.ZoneId.systemDefault()));
     }
 
+    @Test public void revokeOthersReportsConfirmedCounts() throws Exception {
+        for (int count : new int[] {0, 1, 7, Integer.MAX_VALUE}) {
+            assertEquals("已下线 " + count + " 个登录", AccountCenter.revokeOthersMessage(new JSONObject().put("signedOut", count)));
+        }
+        assertEquals("已下线 2 个登录", AccountCenter.revokeOthersMessage(new JSONObject().put("signedOut", 2.0)));
+    }
+
+    @Test public void revokeOthersKeepsMissingCountsUnknown() {
+        assertEquals("下线请求已提交，正在核实", AccountCenter.revokeOthersMessage(new JSONObject()));
+        assertEquals("下线请求已提交，正在核实", AccountCenter.revokeOthersMessage(null));
+    }
+
+    @Test public void revokeOthersKeepsInvalidCountsUnknown() throws Exception {
+        for (Object count : new Object[] {JSONObject.NULL, -1, 1.5, "2", "invalid", true, 2147483648L,
+                new java.math.BigDecimal("1.0000000000000000001"), new java.math.BigDecimal("-1e-400")}) {
+            assertEquals("count=" + count, "下线请求已提交，正在核实", AccountCenter.revokeOthersMessage(new JSONObject().put("signedOut", count)));
+        }
+    }
+
     @Test public void agesReadLikeChat() {
         Instant now = Instant.parse("2026-10-20T12:00:00Z");
         assertEquals("刚刚", AccountCenter.ago("2026-10-20T11:59:30Z", now));

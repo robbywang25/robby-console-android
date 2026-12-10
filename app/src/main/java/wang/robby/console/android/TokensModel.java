@@ -525,14 +525,21 @@ final class TokensModel {
                     granted >= 0 ? longTime(granted, zone) + " 领取" : starts >= 0 ? longTime(starts, zone) + " 起可用" : "领取时间未提供"});
         }
         List<String> notes = new ArrayList<>();
-        int available = data != null && data.opt("available") instanceof Number ? ((Number) data.opt("available")).intValue() : 0;
+        Integer available = null;
+        Object count = data == null ? null : data.opt("available");
+        if (count instanceof Number) {
+            try {
+                int value = new java.math.BigDecimal(count.toString()).intValueExact();
+                if (value >= 0) available = value;
+            } catch (NumberFormatException | ArithmeticException ignored) { /* Unknown count. */ }
+        }
         long seen = data == null ? -1 : at(data.opt("detailsAt"));
-        if (reported) notes.add("你确认有 " + available + " 张，待自动核验" + (seen >= 0 ? "（" + DateTimeFormatter.ofPattern("MM/dd").format(Instant.ofEpochMilli(seen).atZone(zone)) + "）" : ""));
+        if (reported && available != null) notes.add("你确认有 " + available + " 张，待自动核验" + (seen >= 0 ? "（" + DateTimeFormatter.ofPattern("MM/dd").format(Instant.ofEpochMilli(seen).atZone(zone)) + "）" : ""));
         else if (web && seen >= 0) notes.add("官网核验：" + longTime(seen, zone));
         if (data != null && data.opt("applicable") instanceof Number) notes.add((web ? "核验时" : "当前") + "可使用 " + ((Number) data.opt("applicable")).intValue() + " 张");
         if (data == null) notes.add("重置卡明细暂未读取");
-        else if (items.isEmpty()) notes.add(available > 0 ? "共有 " + available + " 张，逐张明细暂未读取" : "暂无可用卡片");
-        String pending = !reported && data != null && !items.isEmpty() && available > unused ? "部分可用卡明细待更新" : null;
+        else if (items.isEmpty()) notes.add(available == null ? "重置卡数量未提供" : available > 0 ? "共有 " + available + " 张，逐张明细暂未读取" : "暂无可用卡片");
+        String pending = !reported && available != null && !items.isEmpty() && available > unused ? "部分可用卡明细待更新" : null;
         return new Cards("重置卡明细" + (historical && data != null && !reported ? "（上次记录）" : ""), notes, items, pending);
     }
 }

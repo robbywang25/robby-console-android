@@ -1426,7 +1426,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
     }
     private void revokeOthers(int count){
         show(new AlertDialog.Builder(this).setTitle("下线其他 "+count+" 个登录？").setMessage("除这台手机外，其他设备上的 God 会在 10 分钟内退出登录，需要重新用 Passkey 登录。").setNegativeButton("取消",null)
-            .setPositiveButton("下线",(d,w)->{try{accountWrite(AccountCenter.REVOKE_OTHERS,new JSONObject().put("confirm","revoke:others"),r->{toast("已下线 "+r.optInt("signedOut",0)+" 个登录");devicesUnfolded=false;reloadAccount();});}catch(org.json.JSONException ignored){}}));
+            .setPositiveButton("下线",(d,w)->{try{accountWrite(AccountCenter.REVOKE_OTHERS,new JSONObject().put("confirm","revoke:others"),r->{toast(AccountCenter.revokeOthersMessage(r));devicesUnfolded=false;reloadAccount();});}catch(org.json.JSONException ignored){}}));
     }
     /** Contact email: an address, a six-digit code sent to it, then the verified, masked address. Recovery email is separate. */
     private void bindEmail(){

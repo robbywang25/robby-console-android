@@ -165,6 +165,17 @@ final class AccountCenter {
     }
     static int others(Devices d) { int n = 0; for (Device x : d.list) if (!x.current) n++; return n; }
 
+    static String revokeOthersMessage(JSONObject result) {
+        Object count = result == null ? null : result.opt("signedOut");
+        if (count instanceof Number) {
+            try {
+                int value = new java.math.BigDecimal(count.toString()).intValueExact();
+                if (value >= 0) return "已下线 " + value + " 个登录";
+            } catch (NumberFormatException | ArithmeticException ignored) { /* Unknown count. */ }
+        }
+        return "下线请求已提交，正在核实";
+    }
+
     /** The asking device carries a 本机 badge beside its title, so the title itself only names the app. */
     static String deviceTitle(Device d) { return "ios".equals(d.client) ? "God for iOS" : "God for Android"; }
     static String deviceDetail(Device d, Instant now, ZoneId zone) {
