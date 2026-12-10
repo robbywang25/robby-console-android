@@ -18,9 +18,7 @@ public final class DashboardTest {
         assertEquals("openai,services", Dashboard.serialize(List.of("openai", "x", "services", "openai")));
     }
     @Test public void oversizedSavedLayoutFallsBackToDefaults() {
-        String largest = String.join(",", allCardIds());
-        assertEquals("one character beyond the largest layout", Dashboard.DEFAULT, Dashboard.parse(largest + ","));
-        assertEquals("unknown text is bounded too", Dashboard.DEFAULT, Dashboard.parse("x".repeat(largest.length() + 1)));
+        assertEquals("unknown text is bounded", Dashboard.DEFAULT, Dashboard.parse("x".repeat(Dashboard.MAX_SAVED_LENGTH + 1)));
         assertEquals("repeated valid cards must not bypass the bound", Dashboard.DEFAULT, Dashboard.parse("tokens,".repeat(100_000)));
     }
     @Test public void largestLayoutKeepsEveryCardAndItsCustomOrder() {
@@ -29,7 +27,13 @@ public final class DashboardTest {
         String saved = String.join(",", ids);
         assertEquals(ids, Dashboard.parse(saved));
         assertEquals(saved, Dashboard.serialize(ids));
-        assertTrue("the length boundary itself is accepted", Dashboard.parse("x".repeat(saved.length())).isEmpty());
+        assertTrue("the length boundary itself is accepted", Dashboard.parse("x".repeat(Dashboard.MAX_SAVED_LENGTH)).isEmpty());
+    }
+    @Test public void fullLayoutFromAnOlderVersionOrWithStrayCommasStillParses() {
+        List<String> ids = allCardIds();
+        // A full layout saved before some cards were retired, plus a trailing comma and spaces.
+        String saved = String.join(" , ", ids) + ",retired-card-one,retired-card-two,";
+        assertEquals(ids, Dashboard.parse(saved));
     }
     @Test public void customLayoutAndEmptyLayoutRemainSavedChoices() {
         assertEquals(List.of("clocks", "tokens", "openai"), Dashboard.parse("clocks,tokens,openai"));

@@ -38,8 +38,11 @@ final class Dashboard {
         new Card("clocks", "时区时钟", "Tibo、北京等时区的当前时间", "history", null, null, true)
     );
     static final List<String> DEFAULT = List.of("services", "instances", "domains", "reminders", "tokens");
-    /** Every catalog id once, plus comma separators: the longest layout the editor can save. */
-    private static final int MAX_SAVED_LENGTH = ALL.stream().mapToInt(card -> card.id.length()).sum() + ALL.size() - 1;
+    /**
+     * Guards split() against a corrupt, huge preference. Kept well above every catalog id joined by commas, so layouts
+     * saved by an older version (with cards removed since) or with stray spaces and commas still parse as before.
+     */
+    static final int MAX_SAVED_LENGTH = 4096;
 
     /** Token 额度 accounts left off the 看板 card, by account id (codex-1, today-cn…); unknown text is dropped. */
     static Set<String> hiddenTokens(String saved) {
