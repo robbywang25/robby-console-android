@@ -1,6 +1,8 @@
 package wang.robby.console.android;
 
 import static org.junit.Assert.*;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.Test;
 
 /** The phone must name each probe result the way status.robby.wang does, and never call an unchecked site healthy. */
@@ -43,5 +45,55 @@ public final class StatusPageTest {
         assertEquals("计数未知", StatusPage.figureCaption(-1, -1, -1));
         assertEquals("计数未知", StatusPage.figureCaption(8, 7, 7));
         assertEquals(StatusPage.BAD, StatusPage.figureTone(4, 5, 7));
+    }
+
+    @Test public void siteFailureBeyondTheDisplayLimitCannotProduceAnAllClearVerdict() throws Exception {
+        JSONObject p = lists(100, 0);
+        p.getJSONArray("sites").put(new JSONObject().put("online", false));
+        assertTruncated(p);
+    }
+
+    @Test public void upstreamFailureBeyondTheDisplayLimitCannotProduceAnAllClearVerdict() throws Exception {
+        JSONObject p = lists(0, 100);
+        p.getJSONArray("upstreams").put(new JSONObject().put("available", true).put("state", "outage"));
+        assertTruncated(p);
+    }
+
+    @Test public void completeListsKeepTheirHealthyAndUnhealthyVerdicts() throws Exception {
+        for (int count : new int[]{1, 99, 100}) {
+            boolean truncated = FeatureRenderer.statusListTruncated(lists(count, count));
+            assertFalse(truncated);
+            assertEquals("全部符合预期", StatusPage.verdict(0, 0, truncated));
+            assertEquals(StatusPage.OK, StatusPage.verdictTone(0, 0, 0, truncated));
+            assertEquals("1 项需要关注", StatusPage.verdict(1, 0, truncated));
+            assertEquals(StatusPage.BAD, StatusPage.verdictTone(1, 1, 0, truncated));
+            assertEquals("1 项尚未检测", StatusPage.verdict(0, 1, truncated));
+            assertEquals(StatusPage.NONE, StatusPage.verdictTone(0, 0, 1, truncated));
+        }
+    }
+
+    @Test public void truncatedListsKeepVisibleProblemsAndUncheckedItemsInTheVerdict() throws Exception {
+        boolean truncated = FeatureRenderer.statusListTruncated(lists(101, 101));
+        assertTrue(truncated);
+        assertEquals("2 项需要关注 · 清单未完整显示", StatusPage.verdict(2, 1, truncated));
+        assertEquals(StatusPage.BAD, StatusPage.verdictTone(2, 1, 1, truncated));
+        assertEquals(StatusPage.WARN, StatusPage.verdictTone(2, 0, 1, truncated));
+        assertEquals("1 项尚未检测 · 清单未完整显示", StatusPage.verdict(0, 1, truncated));
+        assertEquals(StatusPage.WARN, StatusPage.verdictTone(0, 0, 1, truncated));
+    }
+
+    private static void assertTruncated(JSONObject p) {
+        boolean truncated = FeatureRenderer.statusListTruncated(p);
+        assertTrue(truncated);
+        // The first 100 entries are healthy; the hidden failure must prevent a green all-clear headline.
+        assertEquals("清单未完整显示", StatusPage.verdict(0, 0, truncated));
+        assertEquals(StatusPage.WARN, StatusPage.verdictTone(0, 0, 0, truncated));
+    }
+
+    private static JSONObject lists(int sites, int upstreams) throws Exception {
+        JSONArray siteRows = new JSONArray(), upstreamRows = new JSONArray();
+        for (int i = 0; i < sites; i++) siteRows.put(new JSONObject().put("online", true));
+        for (int i = 0; i < upstreams; i++) upstreamRows.put(new JSONObject().put("available", true).put("state", "operational"));
+        return new JSONObject().put("sites", siteRows).put("upstreams", upstreamRows);
     }
 }
