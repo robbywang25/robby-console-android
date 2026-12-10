@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ImageDecoder;
 import android.graphics.Outline;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.view.View;
 import android.view.ViewOutlineProvider;
@@ -20,7 +21,7 @@ import java.io.IOException;
  */
 final class Avatar {
     private Avatar() {}
-    private static final int SIZE = 512;
+    private static final int SIZE = AvatarDecodePlan.OUTPUT_SIZE;
     private static Bitmap cached; private static boolean loaded;
     private static File file(Context c) { return new File(c.getFilesDir(), "avatar.jpg"); }
     private static android.content.SharedPreferences prefs(Context c) { return c.getSharedPreferences("god-ui", Context.MODE_PRIVATE); }
@@ -36,14 +37,15 @@ final class Avatar {
     /** Decodes, crops and stores the picked image. Runs off the UI thread. */
     static void save(Context c, Uri uri) throws IOException {
         Bitmap source = ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.getContentResolver(), uri), (decoder, info, src) -> {
-            int w = info.getSize().getWidth(), h = info.getSize().getHeight(), shortSide = Math.min(w, h);
-            // Decode no larger than needed: the short side lands near 2x the stored size.
-            if (shortSide > SIZE * 2) { float k = SIZE * 2f / shortSide; decoder.setTargetSize(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))); }
+            AvatarDecodePlan plan = AvatarDecodePlan.forImage(info.getSize().getWidth(), info.getSize().getHeight());
+            decoder.setTargetSize(plan.targetWidth, plan.targetHeight);
+            // Crop in the decoder's oriented, scaled coordinates before allocating the output bitmap.
+            // A narrow panorama must not allocate its entire long edge just to discard it afterward.
+            decoder.setCrop(new Rect(plan.left, plan.top, plan.right, plan.bottom));
             decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
         });
-        int side = Math.min(source.getWidth(), source.getHeight());
-        Bitmap square = Bitmap.createBitmap(source, (source.getWidth() - side) / 2, (source.getHeight() - side) / 2, side, side);
-        Bitmap scaled = Bitmap.createScaledBitmap(square, SIZE, SIZE, true);
+        Bitmap scaled = Bitmap.createScaledBitmap(source, SIZE, SIZE, true);
+        if (source != scaled) source.recycle();
         File target = file(c), temp = new File(c.getFilesDir(), "avatar.tmp");
         try (FileOutputStream out = new FileOutputStream(temp)) { if (!scaled.compress(Bitmap.CompressFormat.JPEG, 90, out)) throw new IOException("无法保存头像"); }
         if (!temp.renameTo(target)) { temp.delete(); throw new IOException("无法保存头像"); }

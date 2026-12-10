@@ -11,6 +11,46 @@ public final class TokenForecastTest {
     private static final long NOW = Instant.parse("2026-11-27T08:00:00Z").toEpochMilli();
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
+    @Test public void negativeMinutesUseFutureTimestampInsteadOfImminentDepletion() throws Exception {
+        for (double invalid : new double[]{-90, -0.5}) {
+            JSONObject a = forecastAccount().put("etaMinutesLeft", invalid);
+            assertEquals(Long.valueOf(90), TokenForecast.analyze(a, NOW).minutesLeft);
+            String line = TokenForecast.summaryLine(a, ZONE, NOW);
+            assertNotNull(line);
+            assertTrue(line, line.contains("1 小时 30 分后"));
+            assertFalse(line, line.contains("即将"));
+        }
+    }
+
+    @Test public void negativeInsightMinutesAreInvalidAndAllowTimestampFallback() throws Exception {
+        JSONObject a = forecastAccount().put("insights", new JSONObject().put("minutesLeft", -1));
+        assertEquals(Long.valueOf(90), TokenForecast.analyze(a, NOW).minutesLeft);
+        a.remove("etaAt");
+        a.put("burnRatePerHour", 5);
+        assertNull(TokenForecast.analyze(a, NOW).minutesLeft);
+    }
+
+    @Test public void invalidConvenienceMinutesAllowValidInsightMinutes() throws Exception {
+        JSONObject a = forecastAccount().put("etaMinutesLeft", -1)
+            .put("insights", new JSONObject().put("minutesLeft", 45));
+        assertEquals(Long.valueOf(45), TokenForecast.analyze(a, NOW).minutesLeft);
+    }
+
+    @Test public void realZeroMinutesRemainImminent() throws Exception {
+        JSONObject a = forecastAccount().put("etaMinutesLeft", 0);
+        assertEquals(Long.valueOf(0), TokenForecast.analyze(a, NOW).minutesLeft);
+        assertTrue(TokenForecast.summaryLine(a, ZONE, NOW).contains("即将耗尽"));
+        a.remove("etaMinutesLeft");
+        a.put("insights", new JSONObject().put("minutesLeft", 0));
+        assertEquals(Long.valueOf(0), TokenForecast.analyze(a, NOW).minutesLeft);
+    }
+
+    private static JSONObject forecastAccount() throws Exception {
+        return new JSONObject().put("status", "connected")
+            .put("lastSuccessAt", Instant.ofEpochMilli(NOW - 30_000L).toString())
+            .put("etaAt", Instant.ofEpochMilli(NOW + 90 * 60_000L).toString());
+    }
+
     @Test public void consumesServerInsightsAndConvenienceFields() throws Exception {
         JSONObject a = new JSONObject()
             .put("id", "codex-1").put("product", "codex").put("status", "connected")
