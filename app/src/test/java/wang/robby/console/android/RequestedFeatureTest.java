@@ -2,106 +2,95 @@ package wang.robby.console.android;
 
 import static org.junit.Assert.*;
 import org.junit.Test;
+import wang.robby.console.android.auth.LoginLifecycleHarness;
 
 public final class RequestedFeatureTest {
+    private final RequestedFeature route = new RequestedFeature();
+    private final LoginLifecycleHarness auth = new LoginLifecycleHarness();
+    private void begin() { route.beginLogin(auth.coordinator.login()); auth.drain(); }
+    private String take(boolean loggedIn) { return route.take(loggedIn, auth.coordinator.loginAttempt()); }
+    private void success() { auth.callback(); auth.drain(); }
+    private void request(String id) { route.request(id, false, auth.coordinator.loginAttempt()); }
+
     @Test public void authenticatedLaunchOpensImmediatelyAndOnlyOnce() {
-        RequestedFeature route = new RequestedFeature();
         for (String id : new String[]{"tokens", "tibo", "quota-calendar", "status", "wechat-messages"}) {
-            assertEquals(id, route.request(id, true));
-            assertNull(route.take(true));
-            assertNull(route.pending());
+            assertEquals(id, route.request(id, true, null));
+            assertNull(take(true)); assertNull(route.pending());
         }
     }
 
-    @Test public void signedOutLaunchWaitsThroughAuthNotificationsThenOpensOnce() {
-        RequestedFeature route = new RequestedFeature();
-        assertNull(route.request("tokens", false));
+    @Test public void signedOutLaunchWaitsForItsSuccessfulAttemptThenOpensOnce() {
+        request("tokens");
         assertEquals("tokens", route.pending());
-        assertNull(route.take(false));
-        assertNull(route.take(false));
-        assertEquals("tokens", route.take(true));
-        assertNull(route.take(true));
-        assertNull(route.pending());
+        assertNull(take(false));
+        // A logged-in flag alone cannot consume a target without its attempt succeeding.
+        assertNull(take(true)); begin(); assertNull(take(true));
+        assertNull(take(false)); success();
+        assertEquals("tokens", take(true)); assertNull(take(true)); assertNull(route.pending());
     }
 
     @Test public void latestValidLaunchWinsWhileWaitingForLogin() {
-        RequestedFeature route = new RequestedFeature();
-        route.request("tokens", false);
-        route.request("tibo", false);
-        assertEquals("tibo", route.take(true));
-        assertNull(route.take(true));
+        request("tokens"); begin(); request("tibo"); success();
+        assertEquals("tibo", take(true)); assertNull(take(true));
     }
 
     @Test public void cancellingOrSigningOutClearsTheDestinationBeforeAnotherLogin() {
-        RequestedFeature route = new RequestedFeature();
-        route.request("tokens", false);
-        assertEquals("tokens", route.pending());
-        route.clear();
-        assertNull(route.pending());
-        assertNull(route.take(true));
-        route.request("tibo", false);
-        assertEquals("tibo", route.pending());
-        route.clear();
-        assertNull(route.take(true));
+        request("tokens"); begin(); route.clear();
+        assertNull(route.pending()); assertNull(route.attemptId()); success(); assertNull(take(true));
+        request("tibo"); route.clear(); assertNull(take(true));
     }
 
     @Test public void unknownIdsAndTheOverviewCannotBeQueuedOrOpened() {
-        RequestedFeature route = new RequestedFeature();
         for (String id : new String[]{null, "", "overview", "not-a-feature", "https://example.com", "../tokens"}) {
-            assertNull(route.request(id, true));
-            assertNull(route.request(id, false));
-            route.restore(id, false);
-            assertNull(route.pending());
-            assertNull(route.take(true));
+            assertNull(route.request(id, true, null)); request(id);
+            route.restore(id, "synthetic-attempt");
+            assertNull(route.pending()); assertNull(route.attemptId()); assertNull(take(true));
         }
     }
 
     @Test public void invalidLaunchDoesNotReplaceAValidPendingDestination() {
-        RequestedFeature route = new RequestedFeature();
-        route.request("tokens", false);
-        assertNull(route.request("not-a-feature", false));
-        assertEquals("tokens", route.take(true));
+        request("tokens"); begin(); request("not-a-feature"); success();
+        assertEquals("tokens", take(true));
     }
 
-    @Test public void browserFallbackCallbackCanStillOpenTheOriginalTarget() {
-        RequestedFeature route = new RequestedFeature();
-        route.request("tokens", false);
-        route.beginLogin();
-        route.onBrowserReturned();
-        assertNull(route.take(false));
-        assertEquals("tokens", route.take(true));
-        assertNull(route.take(true));
+    @Test public void newLoginAlwaysDropsBoundTargetEvenWithoutBrowserCancellation() {
+        request("tokens"); begin(); begin(); success();
+        assertNull(route.pending()); assertNull(take(true));
     }
 
-    @Test public void cancelledBrowserTargetCannotLeakIntoANewLoginAfterRecreation() {
-        RequestedFeature route = new RequestedFeature();
-        route.request("tokens", false);
-        route.onBrowserReturned();
+    @Test public void newLauncherRequestAfterACompletedAttemptGetsItsOwnLogin() {
+        request("tokens"); begin(); auth.failure = "Synthetic failure"; auth.callback(); auth.drain();
+        request("tibo"); begin(); auth.failure = null; success();
+        assertEquals("tibo", take(true));
+    }
+
+    @Test public void recreationRestoresBindingAndDoesNotReplayTheDestination() {
+        request("tibo"); begin();
         RequestedFeature recreated = new RequestedFeature();
-        recreated.restore(route.pending(), route.browserReturned());
-        recreated.beginLogin();
-        assertNull(recreated.pending());
-        assertNull(recreated.take(true));
-    }
-
-    @Test public void aNewLauncherRequestAfterBrowserCancellationSupersedesTheOldTarget() {
-        RequestedFeature route = new RequestedFeature();
-        route.request("tokens", false);
-        route.onBrowserReturned();
-        route.request("tibo", false);
-        route.beginLogin();
-        assertEquals("tibo", route.take(true));
-    }
-
-    @Test public void recreationRestoresOnlyThePendingDestinationAndDoesNotReplayIt() {
-        RequestedFeature first = new RequestedFeature();
-        first.request("tibo", false);
-        RequestedFeature recreated = new RequestedFeature();
-        recreated.restore(first.pending(), first.browserReturned());
-        assertNull(recreated.take(false));
-        assertEquals("tibo", recreated.take(true));
+        recreated.restore(route.pending(), route.attemptId());
+        assertNull(recreated.take(false, auth.coordinator.loginAttempt())); success();
+        assertEquals("tibo", recreated.take(true, auth.coordinator.loginAttempt()));
         RequestedFeature afterLogin = new RequestedFeature();
-        afterLogin.restore(recreated.pending(), recreated.browserReturned());
-        assertNull(afterLogin.take(true));
+        afterLogin.restore(recreated.pending(), recreated.attemptId());
+        assertNull(afterLogin.take(true, auth.coordinator.loginAttempt()));
+    }
+
+    @Test public void recreationCannotBindAnOldTargetToAnotherProcessOrAttempt() {
+        request("tokens"); begin();
+        RequestedFeature recreated = new RequestedFeature();
+        recreated.restore(route.pending(), route.attemptId());
+        LoginLifecycleHarness fresh = new LoginLifecycleHarness();
+        // A new coordinator has no in-memory attempt, even if Activity state survived process death.
+        recreated.reconcile(fresh.coordinator.loginAttempt());
+        assertNull(recreated.pending());
+        fresh.coordinator.login(); fresh.drain(); fresh.callback(); fresh.drain();
+        assertNull(recreated.take(true, fresh.coordinator.loginAttempt()));
+    }
+
+    @Test public void rejectedBusyLoginDoesNotDiscardItsOngoingTarget() {
+        request("tokens"); route.beginLogin(auth.coordinator.login());
+        String id = route.attemptId();
+        route.beginLogin(auth.coordinator.login()); // No new attempt is accepted while busy.
+        assertEquals(id, route.attemptId()); auth.drain(); success(); assertEquals("tokens", take(true));
     }
 }

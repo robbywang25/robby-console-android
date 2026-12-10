@@ -5,6 +5,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import java.lang.ref.WeakReference;
+import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -17,6 +18,16 @@ public final class AuthCoordinator {
         void onAuthorizationReady(String url);
         void onAuthError(String message);
         default void onDeviceAuthorization(DeviceAuthorization info) { }
+    }
+    /** Immutable process-owned outcome; survives detach and does not depend on error-dialog delivery. */
+    public static final class LoginAttempt {
+        public final String id;
+        public final boolean finished, succeeded;
+        private LoginAttempt(String id, boolean finished, boolean succeeded) {
+            this.id = id; this.finished = finished; this.succeeded = succeeded;
+        }
+        private static LoginAttempt start() { return new LoginAttempt(UUID.randomUUID().toString(), false, false); }
+        private LoginAttempt finish(boolean success) { return new LoginAttempt(id, true, success); }
     }
     // Narrow seams let lifecycle/queue ordering be tested without Android storage or networking.
     interface Backend {
@@ -43,6 +54,7 @@ public final class AuthCoordinator {
     private WeakReference<Listener> listener = new WeakReference<>(null);
     private long operation, revision, deliveredRevision = -1;
     private boolean busy;
+    private LoginAttempt loginAttempt;
     private String readyUrl, error;
     private boolean deviceActive;
     private AuthSession.DeviceGrant deviceGrant;
@@ -89,14 +101,17 @@ public final class AuthCoordinator {
     }
 
     public boolean busy() { synchronized (lock) { return busy; } }
+    public LoginAttempt loginAttempt() { synchronized (lock) { return loginAttempt; } }
     public AuthSession session() { return session; }
     public DeviceAuthorization deviceAuthorization() { synchronized (lock) { return deviceGrant == null ? null : deviceGrant.info; } }
 
     /** Explicit fallback for approval on a separately authenticated device. */
-    public void loginWithDevice() {
+    public LoginAttempt loginWithDevice() {
         final long expected, reservation;
+        final LoginAttempt started;
         synchronized (lock) {
-            if (busy) return;
+            if (busy) return null;
+            loginAttempt = started = LoginAttempt.start();
             clearDevice(); busy = true; deviceActive = true; readyUrl = null; error = null;
             expected = ++operation; reservation = backend.beginAuthorization(); revision++;
         }
@@ -112,13 +127,14 @@ public final class AuthCoordinator {
                 notifyChanged(); schedulePoll(expected);
             } catch (Exception ignored) { finish(expected, null, "无法准备设备登录，请检查网络或稍后重试。"); }
         });
+        return started;
     }
 
     public void cancelDeviceLogin() {
         final Runnable cleanup;
         synchronized (lock) {
             if (!deviceActive) return;
-            operation++; cleanup = backend.cancelDevice(deviceGrant); clearDevice(); busy = false;
+            operation++; loginAttempt = loginAttempt.finish(false); cleanup = backend.cancelDevice(deviceGrant); clearDevice(); busy = false;
             readyUrl = null; error = null; revision++;
         }
         notifyChanged();
@@ -159,12 +175,14 @@ public final class AuthCoordinator {
         deviceGrant = null; deliveredDevice = null; deviceActive = false;
     }
 
-    public void login() { login(null); }
+    public LoginAttempt login() { return login(null); }
     /** {@code provider} null: Passkey through Authelia; "google" or "apple": read-only sign-in with a bound account. */
-    public void login(String provider) {
+    public LoginAttempt login(String provider) {
         final long expected, reservation;
+        final LoginAttempt started;
         synchronized (lock) {
-            if (busy) return;
+            if (busy) return null;
+            loginAttempt = started = LoginAttempt.start();
             busy = true; readyUrl = null; error = null;
             expected = ++operation;
             reservation = backend.beginAuthorization();
@@ -178,6 +196,7 @@ public final class AuthCoordinator {
                 finish(expected, url, null);
             } catch (Exception ignored) { finish(expected, null, "无法开始登录，请检查网络后重试。"); }
         });
+        return started;
     }
 
     /** Queues the callback in memory; Activity destruction never cancels this executor. */
@@ -191,6 +210,7 @@ public final class AuthCoordinator {
         synchronized (lock) {
             // Suppress duplicate callbacks and callbacks superseded by a new login.
             if (busy) return;
+            if (loginAttempt == null || loginAttempt.finished) loginAttempt = LoginAttempt.start();
             busy = true; readyUrl = null; error = null;
             expected = ++operation; revision++;
         }
@@ -206,7 +226,7 @@ public final class AuthCoordinator {
     public void logout() {
         final Runnable revoke;
         synchronized (lock) {
-            operation++; clearDevice(); busy = false; readyUrl = null; error = null; revision++;
+            operation++; loginAttempt = null; clearDevice(); busy = false; readyUrl = null; error = null; revision++;
             revoke = backend.clearLocal();
         }
         notifyChanged();
@@ -217,6 +237,8 @@ public final class AuthCoordinator {
     private void finish(long expected, String url, String message) {
         synchronized (lock) {
             if (expected != operation) return;
+            // A prepared URL is still the same attempt, not a successful authentication.
+            if (url == null) loginAttempt = loginAttempt.finish(message == null);
             clearDevice(); busy = false; readyUrl = url; error = message; revision++;
         }
         notifyChanged();

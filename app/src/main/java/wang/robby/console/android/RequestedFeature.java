@@ -1,35 +1,47 @@
 package wang.robby.console.android;
 
-/** One allowlisted launcher destination, independent of Android intents and authentication UI. */
-final class RequestedFeature {
-    private String pending;
-    private boolean browserReturned;
+import wang.robby.console.android.auth.AuthCoordinator.LoginAttempt;
 
-    String request(String id, boolean loggedIn) {
+/** One allowlisted destination, bound to the login that may open it. */
+final class RequestedFeature {
+    private String pending, attemptId;
+
+    String request(String id, boolean loggedIn, LoginAttempt attempt) {
         if (!allowed(id)) return null;
+        clear();
+        if (loggedIn) return id;
         pending = id;
-        browserReturned = false;
-        return take(loggedIn);
+        // A shortcut received during an ongoing login belongs to that login.
+        if (attempt != null && !attempt.finished) attemptId = attempt.id;
+        return null;
     }
 
-    String take(boolean loggedIn) {
-        if (!loggedIn) return null;
+    String take(boolean loggedIn, LoginAttempt attempt) {
+        reconcile(attempt);
+        if (!loggedIn || attemptId == null || !attempt.succeeded) return null;
         String id = pending;
         clear();
         return id;
     }
 
-    String pending() { return pending; }
-    void restore(String id, boolean returned) {
-        pending = allowed(id) ? id : null;
-        browserReturned = pending != null && returned;
+    /** Reconcile persistent state on attach, even if no onAuthError is delivered. */
+    void reconcile(LoginAttempt attempt) {
+        if (attemptId != null && (attempt == null || !attemptId.equals(attempt.id)
+                || (attempt.finished && !attempt.succeeded))) clear();
     }
-    boolean browserReturned() { return browserReturned; }
-    // RESULT_CANCELED also comes from browsers that hand the callback back through an App Link.
-    // Keep that callback eligible, but discard the destination before a later, separately started login.
-    void onBrowserReturned() { browserReturned = pending != null; }
-    void beginLogin() { if (browserReturned) clear(); }
-    void clear() { pending = null; browserReturned = false; }
+
+    String pending() { return pending; }
+    String attemptId() { return attemptId; }
+    void restore(String id, String loginAttemptId) {
+        pending = allowed(id) ? id : null;
+        attemptId = pending == null ? null : loginAttemptId;
+    }
+    void beginLogin(LoginAttempt attempt) {
+        if (attempt == null) return; // A busy coordinator did not start another attempt.
+        if (attemptId != null) clear();
+        if (pending != null) attemptId = attempt.id;
+    }
+    void clear() { pending = null; attemptId = null; }
 
     private static boolean allowed(String id) {
         return id != null && !"overview".equals(id) && FeatureCatalog.find(id) != null;
