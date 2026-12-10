@@ -18,4 +18,16 @@ public final class SignatureTest {
         assertEquals(30, cut.codePointCount(0, cut.length()));
         assertFalse(Character.isHighSurrogate(cut.charAt(cut.length() - 1)));
     }
+
+    @Test public void collapsesNonBreakingSpacesWithOrdinarySpaces() {
+        assertEquals("保持好奇 每天进步", Signature.clean("保持好奇\u00a0\u00a0每天进步"));
+        assertEquals("保持好奇 每天进步", Signature.clean("保持好奇\u202f\u202f每天进步"));
+        assertEquals("a b", Signature.clean("a \u00a0 \u202f  b"));
+    }
+
+    @Test public void trimsMixedUnicodeWhitespaceAtBothEnds() {
+        assertEquals("", Signature.clean(" \u00a0\t\u202f\n "));
+        assertEquals("保持好奇", Signature.clean("\u00a0 \t\u202f保持好奇\u202f\n \u00a0"));
+        assertEquals("a b", Signature.clean("\u2003\u00a0a\u2009 \u202fb\u3000"));
+    }
 }

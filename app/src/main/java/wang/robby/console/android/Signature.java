@@ -11,7 +11,7 @@ final class Signature {
     /** One line: control characters and line breaks become spaces, runs of spaces collapse, at most MAX characters. */
     static String clean(String value) {
         if (value == null) return "";
-        String one = value.replaceAll("[\\p{Cc}\\p{Zl}\\p{Zp}]", " ").replaceAll("\\s+", " ").trim();
+        String one = value.replaceAll("[\\p{Cc}\\p{Zs}\\p{Zl}\\p{Zp}]", " ").replaceAll("\\s+", " ").trim();
         int end = one.offsetByCodePoints(0, Math.min(MAX, one.codePointCount(0, one.length())));
         return one.substring(0, end).trim();
     }

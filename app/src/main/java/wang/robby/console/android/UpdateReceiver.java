@@ -1,5 +1,6 @@
 package wang.robby.console.android;
 
+import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -19,11 +20,31 @@ public final class UpdateReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         if (!ACTION.equals(intent.getAction())) return;
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        Runnable launchConfirmation = null;
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = Build.VERSION.SDK_INT >= 33 ? intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class) : legacyConfirm(intent);
-            if (confirm != null) { confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); context.startActivity(confirm); }
+            if (confirm != null) launchConfirmation = () -> {
+                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(confirm);
+            };
         }
-        Listener l = listener; if (l != null) l.onUpdateStatus(status);
+        dispatch(status, launchConfirmation, listener);
+    }
+
+    /** Dispatches installer state after attempting the supplied confirmation launch, if needed. */
+    static void dispatch(int status, Runnable launchConfirmation, Listener listener) {
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            if (launchConfirmation == null) {
+                status = PackageInstaller.STATUS_FAILURE;
+            } else {
+                try {
+                    launchConfirmation.run();
+                } catch (ActivityNotFoundException | SecurityException e) {
+                    status = PackageInstaller.STATUS_FAILURE;
+                }
+            }
+        }
+        if (listener != null) listener.onUpdateStatus(status);
     }
     @SuppressWarnings("deprecation") private static Intent legacyConfirm(Intent intent) { return intent.getParcelableExtra(Intent.EXTRA_INTENT); }
 
