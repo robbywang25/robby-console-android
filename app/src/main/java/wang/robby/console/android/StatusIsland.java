@@ -66,7 +66,7 @@ final class StatusIsland extends View {
         // A sticky read with no receiver: nothing stays registered.
         Intent b = android.os.Build.VERSION.SDK_INT >= 33 ? getContext().registerReceiver(null, f, Context.RECEIVER_NOT_EXPORTED) : getContext().registerReceiver(null, f);
         if (b == null) return -1; int level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1), scale = b.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
-        return level < 0 || scale <= 0 ? -1 : Math.round(level * 100f / scale);
+        return StatusBarStyle.batteryPercent(level, scale);
     }
     @Override protected void onDraw(Canvas canvas) {
         if (shape.isEmpty()) return;

@@ -57,6 +57,27 @@ public final class StatusBarStyleTest {
         assertEquals("no upcoming announcement", "", StatusBarStyle.islandText("tibo", now, zone, 73, 0));
         assertEquals("", StatusBarStyle.islandText("none", now, zone, 73, 0));
     }
+    @Test public void batteryReadingsMustHaveAValidRatioBeforeRounding() {
+        assertEquals(0, StatusBarStyle.batteryPercent(0, 100));
+        assertEquals(100, StatusBarStyle.batteryPercent(100, 100));
+        assertEquals(73, StatusBarStyle.batteryPercent(146, 200));
+        assertEquals(33, StatusBarStyle.batteryPercent(1, 3));
+        assertEquals(-1, StatusBarStyle.batteryPercent(-1, 100));
+        assertEquals(-1, StatusBarStyle.batteryPercent(50, 0));
+        assertEquals(-1, StatusBarStyle.batteryPercent(50, -1));
+        assertEquals(-1, StatusBarStyle.batteryPercent(105, 100));
+        assertEquals("invalid even when it would round to 100", -1, StatusBarStyle.batteryPercent(1001, 1000));
+        assertEquals(-1, StatusBarStyle.batteryPercent(Integer.MAX_VALUE, 1));
+        assertEquals(100, StatusBarStyle.batteryPercent(Integer.MAX_VALUE, Integer.MAX_VALUE));
+    }
+    @Test public void islandBatteryTextRejectsOutOfRangePercentages() {
+        java.time.ZoneId zone = java.time.ZoneId.of("UTC");
+        assertEquals("0%", StatusBarStyle.islandText("battery", 0, zone, 0, 0));
+        assertEquals("100%", StatusBarStyle.islandText("battery", 0, zone, 100, 0));
+        for (int invalid : new int[]{-1, Integer.MIN_VALUE, 101, 105, Integer.MAX_VALUE}) {
+            assertEquals("invalid percentage " + invalid, "", StatusBarStyle.islandText("battery", 0, zone, invalid, 0));
+        }
+    }
     @Test public void anEmptyIslandRestsNarrowerButStillCoversTheHole() {
         assertEquals("96/440 of the Find's 1440 px", 314, StatusBarStyle.compactWidth(1440, new int[]{678, 38, 762, 122}, 12));
         assertTrue(StatusBarStyle.compactWidth(1440, null, 12) < Math.round(1440 * StatusBarStyle.ISLAND_WIDTH));

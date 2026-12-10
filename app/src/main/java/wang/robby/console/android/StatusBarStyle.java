@@ -96,6 +96,10 @@ final class StatusBarStyle {
     static String itemLabel(String item) {
         return switch (item) { case "date" -> "日期"; case "weekday" -> "星期"; case "battery" -> "电量"; case "tibo" -> "Tibo 倒计时"; case "none" -> "不显示"; default -> "时间"; };
     }
+    /** Converts the system battery reading to a percentage, or -1 when unknown. */
+    static int batteryPercent(int level, int scale) {
+        return level < 0 || scale <= 0 || level > scale ? -1 : Math.round(level * 100f / scale);
+    }
     /**
      * The text for one side at {@code now}. {@code battery} is a percentage or -1; {@code tiboDeadline} is the public
      * reset or card announcement time the widget keeps, or 0. Empty when there is nothing to show.
@@ -105,7 +109,7 @@ final class StatusBarStyle {
         switch (item) {
             case "date": return t.getMonthValue() + "/" + t.getDayOfMonth();
             case "weekday": return "周" + "一二三四五六日".charAt(t.getDayOfWeek().getValue() - 1);
-            case "battery": return battery < 0 ? "" : battery + "%";
+            case "battery": return battery < 0 || battery > 100 ? "" : battery + "%";
             case "tibo": { if (tiboDeadline <= now) return ""; long m = (tiboDeadline - now + 59_999) / 60_000; return "Tibo " + (m / 60) + ":" + String.format(java.util.Locale.ROOT, "%02d", m % 60); }
             case "none": return "";
             default: return t.getHour() + ":" + String.format(java.util.Locale.ROOT, "%02d", t.getMinute());

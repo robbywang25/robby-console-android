@@ -1,6 +1,6 @@
 package wang.robby.console.android;
 
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The 颂钵 sound, synthesized: struck and rubbed singing bowls over a bed of white, pink, brown or rain noise, mixed
@@ -26,7 +26,12 @@ final class BowlSynth {
     static final String[] NOISE_NAMES = {"关闭", "白噪音", "粉红噪音", "棕噪音", "雨声"};
 
     final int rate;
-    private final ConcurrentLinkedQueue<float[]> strikes = new ConcurrentLinkedQueue<>();
+    private static final class Strike {
+        final float strength; final int bowl;
+        Strike(float strength, int bowl) { this.strength = strength; this.bowl = bowl; }
+    }
+    private static final Strike[] NO_STRIKES = new Strike[0];
+    private final AtomicReference<Strike[]> strikes = new AtomicReference<>(NO_STRIKES);
     private volatile int bowl = 1, noise;
     private volatile float bowlVolume = .8f, noiseVolume = .4f, rubTarget, wobbleRate = .38f, duck = 1f;
     /** Smoothed peak of the dry bowl, 0–1, for the page's ripples. */
@@ -72,11 +77,23 @@ final class BowlSynth {
     void setRub(float amount, float turnsPerSecond) { rubTarget = clamp(amount); wobbleRate = .3f + Math.min(.9f, Math.abs(turnsPerSecond) * .6f); }
     float rubTarget() { return rubTarget; }
     /** Strikes the current bowl; {@code strength} 0–1 also brightens the tone. */
-    void strike(float strength) { strikes.add(new float[]{clamp(strength), bowl}); }
+    void strike(float strength) {
+        Strike strike = new Strike(clamp(strength), bowl);
+        // Publish an immutable batch of the latest strikes. Only producers retry; the audio thread never waits.
+        Strike[] pending, next;
+        do {
+            pending = strikes.get();
+            int kept = Math.min(pending.length, VOICES - 1);
+            next = new Strike[kept + 1];
+            System.arraycopy(pending, pending.length - kept, next, 0, kept);
+            next[kept] = strike;
+        } while (!strikes.compareAndSet(pending, next));
+    }
+    int pendingStrikes() { return strikes.get().length; }
 
     /** Nothing sounds and nothing is about to: the audio thread may stop once the reverb has rung out. */
     boolean silent() {
-        if (!strikes.isEmpty() || rubTarget > 0 || noise != 0 || rub > 1e-4f || noiseGain > 1e-4f) return false;
+        if (pendingStrikes() != 0 || rubTarget > 0 || noise != 0 || rub > 1e-4f || noiseGain > 1e-4f) return false;
         for (boolean v : live) if (v) return false;
         return true;
     }
@@ -84,7 +101,8 @@ final class BowlSynth {
     /** Fills {@code out} with {@code frames} interleaved stereo samples. */
     void render(float[] out, int frames) {
         java.util.Arrays.fill(out, 0, frames * 2, 0f);
-        for (float[] s; (s = strikes.poll()) != null; ) start(s[0], (int) s[1]);
+        // One atomic handoff bounds each callback to VOICES starts, even while producers keep striking.
+        for (Strike s : strikes.getAndSet(NO_STRIKES)) start(s.strength, s.bowl);
         if (dry.length < frames) dry = new float[frames]; else java.util.Arrays.fill(dry, 0, frames, 0f);
         float gain = bowlVolume * bowlVolume * .45f;
         for (int v = 0; v < VOICES; v++) if (live[v]) voice(v, out, dry, frames, gain);
