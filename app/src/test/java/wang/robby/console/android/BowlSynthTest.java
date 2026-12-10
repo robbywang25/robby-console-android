@@ -45,6 +45,63 @@ public final class BowlSynthTest {
         for (float x : render(s, 4)) assertTrue(x >= -1f && x <= 1f);
     }
 
+    @Test public void strikeBurstsKeepOnlyTheLatestVoiceCapacityAndDrainToSilence() {
+        BowlSynth burst = new BowlSynth(RATE, 17), latest = new BowlSynth(RATE, 17);
+        int count = 10_000;
+        for (int i = 0; i < count; i++) {
+            int bowl = i % BowlSynth.BOWLS.length;
+            float strength = .2f + (i % 5) * .2f;
+            burst.setBowl(bowl); burst.strike(strength);
+            if (i >= count - BowlSynth.VOICES) { latest.setBowl(bowl); latest.strike(strength); }
+            assertEquals("pending strikes stay within voice capacity", Math.min(i + 1, BowlSynth.VOICES), burst.pendingStrikes());
+        }
+        assertFalse("queued sound prevents stopping", burst.silent());
+        float[] out = render(burst, .5);
+        assertEquals("the audio callback drains its batch", 0, burst.pendingStrikes());
+        assertArrayEquals("old pending strikes are discarded", render(latest, .5), out, 0f);
+        assertTrue("the retained strikes sound", rms(out, 0, out.length) > .01);
+        for (float x : out) assertTrue("finite samples within the output range", Float.isFinite(x) && x >= -1f && x <= 1f);
+        float[] tail = render(burst, 150);
+        assertTrue("no pending strikes or live voices remain", burst.silent());
+        assertTrue("the reverb has also faded", rms(tail, tail.length - RATE, tail.length) < 1e-4);
+        burst.strike(.5f);
+        assertFalse("a new strike wakes the silent synth", burst.silent());
+        assertTrue(rms(render(burst, .5), 0, RATE) > .001);
+    }
+
+    @Test(timeout = 15_000) public void concurrentStrikeProducersAndRenderingKeepTheBacklogBounded() throws Exception {
+        BowlSynth synth = new BowlSynth(RATE, 21);
+        java.util.concurrent.ExecutorService workers = java.util.concurrent.Executors.newFixedThreadPool(3);
+        java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(3), go = new java.util.concurrent.CountDownLatch(1);
+        try {
+            java.util.concurrent.Callable<Void> producer = () -> {
+                ready.countDown(); go.await();
+                for (int i = 0; i < 20_000; i++) {
+                    synth.strike(.7f);
+                    assertTrue("concurrent producers cannot exceed capacity", synth.pendingStrikes() <= BowlSynth.VOICES);
+                }
+                return null;
+            };
+            java.util.concurrent.Future<Void> first = workers.submit(producer), second = workers.submit(producer);
+            java.util.concurrent.Future<?> audio = workers.submit(() -> {
+                ready.countDown(); go.await();
+                float[] out = new float[64];
+                for (int i = 0; i < 500; i++) {
+                    synth.render(out, 32);
+                    for (float x : out) assertTrue(Float.isFinite(x) && x >= -1f && x <= 1f);
+                }
+                return null;
+            });
+            assertTrue("all workers started", ready.await(5, java.util.concurrent.TimeUnit.SECONDS)); go.countDown();
+            first.get(5, java.util.concurrent.TimeUnit.SECONDS); second.get(5, java.util.concurrent.TimeUnit.SECONDS); audio.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            synth.render(new float[512], 256);
+            assertEquals("no strike is stranded after producers finish", 0, synth.pendingStrikes());
+        } finally {
+            go.countDown(); workers.shutdownNow();
+            assertTrue("test workers stop", workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
     @Test public void pinkAndBrownAreDarkerThanWhite() {
         double[] roughness = new double[4];
         for (int type = 1; type <= 3; type++) {
