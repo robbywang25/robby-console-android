@@ -245,11 +245,11 @@ final class MindBall {
         }
     }
     /** Marks a 待办 done or open again; the mark survives later re-summaries because it is keyed by the item's text. */
-    static void setDone(Context c, String day, String key, boolean done) {
+    static boolean setDone(Context c, String day, String key, boolean done) {
         synchronized (LOCK) {
             try { JSONObject d = readDay(c, day); JSONObject marks = d.optJSONObject("done"); if (marks == null) marks = new JSONObject();
-                if (done) marks.put(key, System.currentTimeMillis()); else marks.remove(key); d.put("done", marks); save(c, day, d); }
-            catch (IOException | JSONException e) { Log.w(TAG, "done_not_saved"); }
+                if (done) marks.put(key, System.currentTimeMillis()); else marks.remove(key); d.put("done", marks); save(c, day, d); return true; }
+            catch (IOException | JSONException e) { Log.w(TAG, "done_not_saved"); return false; }
         }
     }
     /** Deletes every recording, transcript and timeline, the segment being recorded too; the switch and keys stay. Main thread. */

@@ -13,6 +13,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.lang.ref.WeakReference;
@@ -151,8 +152,7 @@ final class MindBallPage {
             List<String> meta = new ArrayList<>(); meta.add(dayLabel(todo.day) + (todo.time.isEmpty() ? "" : " " + todo.time)); if (!todo.due.isEmpty()) meta.add("截止 " + todo.due);
             TextView m = t.text(String.join(" · ", meta), 12, false); m.setTextColor(todo.due.isEmpty() ? t.faint : t.accent); m.setPadding(0, t.dp(2), 0, 0); body.addView(m);
             r.addView(body, new LinearLayout.LayoutParams(0, -2, 1));
-            CheckBox box = new CheckBox(ctx); box.setContentDescription("完成：" + todo.title); box.setEnabled(!PreviewMode.isBuild());
-            box.setOnCheckedChangeListener((v, checked) -> { MindBall.setDone(ctx, todo.day, todo.key, checked); v.post(MindBallPage::refresh); });
+            CheckBox box = todoBox(ctx, todo.day, todo.key, todo.title, false);
             r.addView(box); c.addView(r);
         }
         if (week.open.size() > shown) { TextView more = t.text("还有 " + (week.open.size() - shown) + " 项，在「记录」里按天查看", 12, false); more.setTextColor(t.faint); more.setPadding(0, t.dp(8), 0, 0); c.addView(more); }
@@ -282,11 +282,25 @@ final class MindBallPage {
         if (!it.optString("detail").isEmpty()) { TextView d = t.text(it.optString("detail"), 13, false); d.setPadding(0, t.dp(2), 0, 0); body.addView(d); }
         r.addView(body, new LinearLayout.LayoutParams(0, -2, 1));
         if (todo) {
-            CheckBox box = new CheckBox(ctx); box.setChecked(done); box.setContentDescription("完成：" + it.optString("title")); box.setEnabled(!PreviewMode.isBuild());
-            box.setOnCheckedChangeListener((v, checked) -> { MindBall.setDone(ctx, selected, key, checked); v.post(MindBallPage::refresh); });
+            CheckBox box = todoBox(ctx, selected, key, it.optString("title"), done);
             r.addView(box);
         }
         parent.addView(r);
+    }
+
+    private static CheckBox todoBox(Context ctx, String day, String key, String title, boolean done) {
+        CheckBox box = new CheckBox(ctx); box.setChecked(done); box.setContentDescription("完成：" + title); box.setEnabled(!PreviewMode.isBuild());
+        boolean[] saved = {done};
+        box.setOnCheckedChangeListener((v, checked) -> {
+            if (checked == saved[0]) return;
+            if (MindBall.setDone(ctx, day, key, checked)) saved[0] = checked;
+            else {
+                v.setChecked(saved[0]);
+                Toast.makeText(ctx, "待办状态没保存，请稍后再试", Toast.LENGTH_SHORT).show();
+            }
+            v.post(MindBallPage::refresh);
+        });
+        return box;
     }
 
     private static void transcript(Context ctx, ConsoleTheme t, LinearLayout parent, JSONObject day) {

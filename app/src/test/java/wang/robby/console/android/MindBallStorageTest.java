@@ -110,12 +110,36 @@ public final class MindBallStorageTest {
         catch (MindBall.StorageError expected) { assertEquals("本机记录无法读写，已保留原文件", MindBall.reason(expected)); }
         assertArrayEquals(before, Files.readAllBytes(dayFile(c).toPath()));
     }
+    @Test public void corruptDayReportsFailedCompletionAndPreservesOriginalBytes() throws Exception {
+        Context c = context();
+        byte[] broken = "{\"segments\":[".getBytes(StandardCharsets.UTF_8);
+        Files.write(dayFile(c).toPath(), broken);
+        assertFalse(MindBall.setDone(c, "2026-10-28", "synthetic-key", true));
+        assertArrayEquals(broken, Files.readAllBytes(dayFile(c).toPath()));
+    }
+    @Test public void blockedCompletionWriteKeepsSavedStateAndCanBeRetried() throws Exception {
+        Context c = context(); append(c, 1000, 2000, "synthetic original");
+        File staging = new File(MindBall.dir(c), "2026-10-28.json.tmp");
+        for (boolean requested : new boolean[] {true, false}) {
+            byte[] before = Files.readAllBytes(dayFile(c).toPath());
+            assertTrue(staging.mkdir());
+            assertFalse(MindBall.setDone(c, "2026-10-28", "synthetic-key", requested));
+            assertArrayEquals(before, Files.readAllBytes(dayFile(c).toPath()));
+            JSONObject unchanged = MindBall.day(c, "2026-10-28");
+            assertEquals(!requested, unchanged.optJSONObject("done") != null && unchanged.getJSONObject("done").has("synthetic-key"));
+            assertTrue(staging.delete());
+            assertTrue(MindBall.setDone(c, "2026-10-28", "synthetic-key", requested));
+            JSONObject saved = MindBall.day(c, "2026-10-28");
+            assertEquals(requested, saved.getJSONObject("done").has("synthetic-key"));
+            assertEquals("synthetic original", saved.getJSONArray("segments").getJSONObject(0).getString("text"));
+        }
+    }
     @Test public void wrongShapeIsPreservedOnAppendDoneAndSummaryWrites() throws Exception {
         Context c = context();
         for (String broken : new String[] {"{\"segments\":{}}", "{\"done\":[]}", "{\"timeline\":7}"}) {
             Files.write(dayFile(c).toPath(), broken.getBytes(StandardCharsets.UTF_8));
             try { append(c, 1000, 2000, "synthetic new"); fail("invalid shape"); } catch (MindBall.StorageError expected) { }
-            MindBall.setDone(c, "2026-10-28", "synthetic-key", true);
+            assertFalse(MindBall.setDone(c, "2026-10-28", "synthetic-key", true));
             try { MindBall.saveSummary(c, round(), "2026-10-28", new JSONObject(), timeline(), 40000); fail("invalid shape"); }
             catch (MindBall.StorageError expected) { }
             assertEquals(broken, new String(Files.readAllBytes(dayFile(c).toPath()), StandardCharsets.UTF_8));
