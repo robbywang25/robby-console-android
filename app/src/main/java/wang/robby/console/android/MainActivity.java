@@ -1663,7 +1663,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
     private TextView text(String s,int size,int color,boolean bold){TextView t=theme.text(s,size,bold);t.setTextColor(color);return t;}
     private Button button(String label,Runnable action){return theme.button(label,action);}
     private GradientDrawable round(int color,int radius){return theme.shape(color,radius);}
-    boolean loggedIn(){return PreviewMode.isBuild()?PreviewMode.loggedIn():auth.hasSession();}
+    boolean loggedIn(){return PreviewMode.isBuild()?PreviewMode.loggedIn():auth!=null&&auth.hasSession();}
     private JSONObject read(String path)throws Exception{return PreviewMode.isBuild()?PreviewMode.data(path):"engineering".equals(path)?api.getEngineering(bootstrap):api.get(path);}
     private void syncBootstrap(){
         bootstrapCheckedAt=SystemClock.elapsedRealtime();
