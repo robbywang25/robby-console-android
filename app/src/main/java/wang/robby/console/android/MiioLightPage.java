@@ -182,7 +182,8 @@ final class MiioLightPage {
     }
     private static void set(Context ctx, int piid, Object value) {
         // A delayed slider callback can outlive its view; recheck before sending as well as disabling the controls.
-        if (!MiioLightControlPolicy.canWrite(reading != null, busy, error)) return;
+        // A slider released after the lamp was switched off must not send brightness or color temperature.
+        if (!MiioLightControlPolicy.canSend(piid == 1, reading != null, reading != null && reading.state.on, busy, error)) return;
         if (fixture()) {
             MiioLight.State s = reading.state; MiioLight.Layout l = reading.layout;
             MiioLight.State next = piid == 1 ? new MiioLight.State((Boolean) value, s.brightness, s.ct) : piid == l.brightness ? new MiioLight.State(s.on, (Integer) value, s.ct) : new MiioLight.State(s.on, s.brightness, (Integer) value);

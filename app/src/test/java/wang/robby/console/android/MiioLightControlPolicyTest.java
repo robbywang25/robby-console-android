@@ -32,4 +32,12 @@ public final class MiioLightControlPolicyTest {
         assertTrue(MiioLightControlPolicy.canWrite(true, false, null));
         assertFalse(MiioLightControlPolicy.canAdjust(true, false, false, null));
     }
+    @Test public void delayedSliderAfterSwitchOffSendsNothingButPowerStillWorks() {
+        // Lamp switched off between dragging a slider and its delayed callback.
+        assertFalse("brightness / color temperature must not reach an off lamp", MiioLightControlPolicy.canSend(false, true, false, false, null));
+        assertTrue("power can still be switched back on", MiioLightControlPolicy.canSend(true, true, false, false, null));
+        assertTrue(MiioLightControlPolicy.canSend(false, true, true, false, null));
+        assertFalse(MiioLightControlPolicy.canSend(true, true, true, false, "读取失败"));
+        assertFalse(MiioLightControlPolicy.canSend(false, true, true, true, null));
+    }
 }
