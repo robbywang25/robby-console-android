@@ -12,6 +12,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Button;
 import android.widget.ImageView;
+import android.widget.ScrollView;
 import android.widget.Toast;
 import java.time.Instant;
 import java.util.List;
@@ -49,8 +50,10 @@ final class WechatPages {
             body.addView(image, size);
             TextView address = t.text(url, 14, false); address.setTextIsSelectable(true);
             address.setPadding(0, t.dp(12), 0, 0); body.addView(address);
+            ScrollView scroll = new ScrollView(ctx);
+            scroll.addView(body);
             AlertDialog dialog = new AlertDialog.Builder(ctx).setTitle(title + " · 二维码")
-                    .setView(body).setPositiveButton("关闭", null).create();
+                    .setView(scroll).setPositiveButton("关闭", null).create();
             dialog.show(); t.dialog(dialog);
         });
         row.addView(actions);
