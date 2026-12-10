@@ -64,14 +64,16 @@ final class WidgetSnapshot {
             List<TokensModel.Period> periods = TokensModel.boardWindows(a);
             Double min = null; for (TokensModel.Period p : periods) { Double pc = TokensModel.remaining(p.window); if (pc != null && (min == null || pc < min)) min = pc; }
             String name = TokensModel.productName(a, cat), who = emailPrefix(TokensModel.boardEmail(a)), key = name + "\u0000" + who; int n = seen.merge(key, 1, Integer::sum);
-            JSONObject row = new JSONObject(); boolean fresh = "connected".equals(a.optString("status"));
+            boolean paused = TokensModel.isCollectionPaused(a);
+            String status = paused ? "collection_paused" : a.optString("status");
+            JSONObject row = new JSONObject(); boolean fresh = "connected".equals(status);
             put(row, "name", count.get(key) > 1 ? name + " " + n : name);
             if (!who.isEmpty()) put(row, "account", who);
             put(row, "kind", TokensModel.section(a));
             put(row, "percent", min == null ? JSONObject.NULL : (Object) Math.round(min));
             put(row, "fresh", fresh);
-            if (!fresh) put(row, "state", TokensModel.status(a.optString("status")));
-            put(row, "resetAt", periods.isEmpty() ? 0L : instant(periods.get(0).window.opt("resetsAt")));
+            if (!fresh) put(row, "state", TokensModel.status(status));
+            put(row, "resetAt", paused || periods.isEmpty() ? 0L : instant(periods.get(0).window.opt("resetsAt")));
             if (out.length() < TOKEN_ROWS) out.put(row);
         }
         JSONObject o = wrap(out); put(o, "total", board.size()); return o;
@@ -113,20 +115,29 @@ final class WidgetSnapshot {
         }
         return wrap(out);
     }
-    /** 运行状态: sites online of those known, and how many sites or upstreams are down; null when the summary is missing. */
+    /** 运行状态: complete, consistent counts only; null preserves the previous widget reading and its time. */
     static JSONObject status(JSONObject overview) {
         JSONObject s = overview == null ? null : overview.optJSONObject("status");
         JSONObject sum = s == null ? null : s.optJSONObject("summary");
         if (sum == null) return null;
-        int online = 0, total = 0, issues = 0;
+        long online = 0, total = 0, issues = 0;
         for (String k : new String[]{"public", "private"}) {
-            int on = sum.optInt(k + "Online", -1), known = sum.optInt(k + "Known", -1), all = sum.optInt(k + "Total", -1);
-            if (on < 0 || all < 0) return null;
-            online += on; total += all; if (known >= on) issues += known - on;
+            int on = statusCount(sum, k + "Online"), known = statusCount(sum, k + "Known"), all = statusCount(sum, k + "Total");
+            if (on < 0 || known < on || all < known) return null;
+            online += on; total += all; issues += known - on;
         }
-        int upOk = sum.optInt("upstreamOperational", -1), upAll = sum.optInt("upstreamTotal", -1);
-        if (upOk >= 0 && upAll >= upOk) issues += upAll - upOk;
+        int upOk = statusCount(sum, "upstreamOperational"), upAll = statusCount(sum, "upstreamTotal");
+        if (upOk < 0 || upAll < upOk) return null;
+        issues += upAll - upOk;
+        // RemoteViews reads these values as ints; never let addition wrap into a healthy-looking count.
+        if (online > Integer.MAX_VALUE || total > Integer.MAX_VALUE || issues > Integer.MAX_VALUE) return null;
         JSONObject out = new JSONObject(); put(out, "online", online); put(out, "total", total); put(out, "issues", issues); return out;
+    }
+    private static int statusCount(JSONObject sum, String key) {
+        Object raw = sum.opt(key);
+        if (!(raw instanceof Number)) return -1;
+        double value = ((Number) raw).doubleValue();
+        return Double.isFinite(value) && value >= 0 && value <= Integer.MAX_VALUE && value == Math.rint(value) ? (int) value : -1;
     }
     /** 微信消息: today's count and the last seven days' daily average from a valid digest; no conversation names. */
     static JSONObject wechat(JSONObject envelope) {

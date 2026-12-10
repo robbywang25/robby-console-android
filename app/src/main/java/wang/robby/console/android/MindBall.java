@@ -59,6 +59,7 @@ final class MindBall {
     static final String DEFAULT_ASR_URL = "https://api.siliconflow.cn/v1", DEFAULT_ASR_MODEL = "FunAudioLLM/SenseVoiceSmall";
     static final String DEEPSEEK_URL = "https://api.deepseek.com/chat/completions", DEFAULT_MODEL = "deepseek-flash";
     static final String KEY_DEEPSEEK = "deepseekKey", KEY_ASR = "asrKey";
+    private static final String READ_ERROR = "_localReadError", STORAGE_MESSAGE = "本机记录无法读写，已保留原文件";
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static final Object LOCK = new Object();
     private static Handler main;
@@ -146,6 +147,7 @@ final class MindBall {
     static String status(Context c) { return status(c, day(c, today())); }
     /** The same, from today's day already read. */
     static String status(Context c, JSONObject day) {
+        if (!readError(day).isEmpty()) return readError(day);
         List<String> parts = new ArrayList<>();
         JSONArray segs = day.optJSONArray("segments"); int n = segs == null ? 0 : segs.length();
         parts.add("今天 " + n + " 段 · " + minutes(segs) + " 分钟");
@@ -192,21 +194,58 @@ final class MindBall {
     }
     static JSONObject day(Context c, String day) {
         synchronized (LOCK) {
-            File f = dayFile(c, day); if (!f.exists()) return new JSONObject();
-            try { return new JSONObject(new String(read(f), StandardCharsets.UTF_8)); } catch (IOException | JSONException broken) { Log.w(TAG, "day_unreadable"); return new JSONObject(); }
+            try { return readDay(c, day); } catch (IOException broken) {
+                Log.w(TAG, "day_unreadable");
+                JSONObject unavailable = new JSONObject();
+                try { unavailable.put(READ_ERROR, true); } catch (JSONException impossible) { throw new IllegalStateException(impossible); }
+                return unavailable;
+            }
         }
+    }
+    static String readError(JSONObject day) { return day.optBoolean(READ_ERROR) ? STORAGE_MESSAGE : ""; }
+    /** A failed read is never an empty document on a write path: retain the original file for recovery. */
+    private static JSONObject readDay(Context c, String day) throws IOException {
+        File f = dayFile(c, day); if (!f.exists()) return new JSONObject();
+        try {
+            JSONObject value = new JSONObject(new String(read(f), StandardCharsets.UTF_8));
+            if (value.has("segments") && value.optJSONArray("segments") == null
+                    || value.has("done") && value.optJSONObject("done") == null
+                    || value.has("timeline") && value.optJSONObject("timeline") == null) throw new JSONException("day shape");
+            return value;
+        } catch (IOException | JSONException broken) { throw new StorageError(broken); }
     }
     private static void save(Context c, String day, JSONObject value) throws IOException {
         synchronized (LOCK) {
             File tmp = new File(dir(c), day + ".json.tmp");
-            try (OutputStream out = new FileOutputStream(tmp)) { out.write(value.toString().getBytes(StandardCharsets.UTF_8)); }
-            if (!tmp.renameTo(dayFile(c, day))) throw new IOException("rename");
+            try {
+                writeTemporary(tmp, value);
+                if (!tmp.renameTo(dayFile(c, day))) throw new IOException("rename");
+            } catch (IOException failed) { throw new StorageError(failed); }
+        }
+    }
+    private static void writeTemporary(File tmp, JSONObject value) throws IOException {
+        try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(value.toString().getBytes(StandardCharsets.UTF_8)); out.getFD().sync(); }
+    }
+    /** Check the real staging path and a same-directory replacement before paying for a request. Never rewrite the day.
+     * A later disk failure is still possible; the commit re-reads the day and that failure affects only this date. */
+    private static JSONObject dayForRequest(Context c, String day) throws IOException {
+        synchronized (LOCK) {
+            JSONObject value = readDay(c, day);
+            File tmp = new File(dir(c), day + ".json.tmp"), probe = null;
+            boolean staged = false;
+            try {
+                writeTemporary(tmp, value); staged = true;
+                probe = File.createTempFile(day + "-", ".probe", dir(c));
+                if (!tmp.renameTo(probe)) throw new IOException("rename probe");
+                return value;
+            } catch (IOException failed) { throw new StorageError(failed); }
+            finally { if (staged) tmp.delete(); if (probe != null) probe.delete(); }
         }
     }
     /** Marks a 待办 done or open again; the mark survives later re-summaries because it is keyed by the item's text. */
     static void setDone(Context c, String day, String key, boolean done) {
         synchronized (LOCK) {
-            try { JSONObject d = day(c, day); JSONObject marks = d.optJSONObject("done"); if (marks == null) marks = new JSONObject();
+            try { JSONObject d = readDay(c, day); JSONObject marks = d.optJSONObject("done"); if (marks == null) marks = new JSONObject();
                 if (done) marks.put(key, System.currentTimeMillis()); else marks.remove(key); d.put("done", marks); save(c, day, d); }
             catch (IOException | JSONException e) { Log.w(TAG, "done_not_saved"); }
         }
@@ -223,6 +262,11 @@ final class MindBall {
     }
     /** Drops days older than {@link #KEEP_DAYS}, audio that could not be transcribed for two days, and segments cut off by a killed process. */
     static void purge(Context c) {
+        // A process can stop between the preflight rename and cleanup. These are disposable copies, never records.
+        synchronized (LOCK) {
+            File[] probes = dir(c).listFiles((d, name) -> name.matches("\\d{4}-\\d{2}-\\d{2}-\\d+\\.probe"));
+            if (probes != null) for (File f : probes) f.delete();
+        }
         String oldest = LocalDate.now(ZoneId.systemDefault()).minusDays(KEEP_DAYS - 1).toString();
         for (String d : days(c)) if (d.compareTo(oldest) < 0) dayFile(c, d).delete();
         long cutoff = System.currentTimeMillis() - 2 * 86_400_000L;
@@ -293,19 +337,38 @@ final class MindBall {
         int round = epoch;
         // A key typed on another phone is used for this round already; the account is asked at most every half hour.
         AppSecretsSync.runIfDue(c, AppSecretsSync.ROUND_AGE);
+        processLocal(c, force, round, new Requests() {
+            public String key(String name) { return secret(c, name); }
+            public String transcribe(File audio, String key) throws IOException, JSONException { return MindBall.transcribe(asrUrl(c), asrModel(c), key, audio); }
+            public JSONObject summarize(String day, JSONArray segments, String key) throws IOException, JSONException { return MindBall.summarize(model(c), key, day, segments); }
+        });
+    }
+    /** Request boundary for synthetic local pipeline tests; the production wrapper still owns account sync and keys. */
+    interface Requests {
+        String key(String name);
+        String transcribe(File audio, String key) throws IOException, JSONException;
+        JSONObject summarize(String day, JSONArray segments, String key) throws IOException, JSONException;
+    }
+    static void processLocal(Context c, boolean force, int round, Requests requests) {
+        if (epoch != round) return;
         purge(c);
         String error = ""; int dropped = 0;
+        Set<String> blockedDays = new LinkedHashSet<>();
         List<String> transcribed = new ArrayList<>(); List<File> refused = new ArrayList<>();
         for (File f : pending(c)) {
             if (epoch != round) return;
-            String key = secret(c, KEY_ASR); if (key == null) { error = "未填写转写服务的 API Key，录音先留在手机上"; break; }
+            String d = dayOf(startOf(f)); if (blockedDays.contains(d)) continue;
             try {
-                String text = transcribe(asrUrl(c), asrModel(c), key, f).trim();
-                String d = dayOf(startOf(f)); if (!text.isEmpty() && append(c, round, d, startOf(f), endOf(f), text)) transcribed.add(d);
+                dayForRequest(c, d);
+                if (epoch != round) return;
+                String key = requests.key(KEY_ASR); if (key == null) { error = "未填写转写服务的 API Key，录音先留在手机上"; break; }
+                String text = requests.transcribe(f, key).trim();
+                if (!text.isEmpty() && append(c, round, d, startOf(f), endOf(f), text)) transcribed.add(d);
                 f.delete();
                 // The service took this segment with the same settings, so the one it refused just before is an unusable file.
                 for (File r : refused) r.delete(); dropped += refused.size(); refused.clear(); error = "";
-            } catch (IOException | JSONException e) {
+            } catch (StorageError local) { blockedDays.add(d); }
+            catch (IOException | JSONException e) {
                 error = "转写失败：" + reason(e);
                 // One refused file must not hold the queue behind it for two days; two in a row point at the settings instead.
                 if (!(e instanceof HttpError) || !fileRefused(((HttpError) e).status) || !refused.isEmpty()) break;
@@ -316,50 +379,95 @@ final class MindBall {
         String today = today();
         for (String d : summaryDays(transcribed, days(c), today)) {
             if (epoch != round) return;
-            JSONObject day = day(c, d); JSONArray segs = day.optJSONArray("segments"); if (segs == null || segs.length() == 0) continue;
-            long newest = 0; for (int i = 0; i < segs.length(); i++) { JSONObject s = segs.optJSONObject(i); if (s != null) newest = Math.max(newest, s.optLong("end")); }
-            if (!summaryDue(force, d.equals(today), newest, day.optLong("summarizedThrough", 0), day.optLong("summarizedAt", 0), System.currentTimeMillis())) continue;
-            String key = secret(c, KEY_DEEPSEEK); if (key == null) { if (error.isEmpty()) error = "未填写 DeepSeek API Key，暂不能整理时间线"; break; }
+            if (blockedDays.contains(d)) continue;
+            JSONObject day;
+            try { synchronized (LOCK) { day = readDay(c, d); } }
+            catch (IOException broken) { blockedDays.add(d); continue; }
+            JSONArray segs = day.optJSONArray("segments"); if (segs == null || segs.length() == 0) continue;
+            if (!summaryDue(force, d.equals(today), day, System.currentTimeMillis())) continue;
+            String key = requests.key(KEY_DEEPSEEK); if (key == null) { if (error.isEmpty()) error = "未填写 DeepSeek API Key，暂不能整理时间线"; break; }
             try {
-                JSONObject timeline = summarize(model(c), key, d, segs);
-                synchronized (LOCK) { if (epoch != round) return; JSONObject latest = day(c, d); latest.put("timeline", timeline).put("summarizedThrough", newest).put("summarizedAt", System.currentTimeMillis()); save(c, d, latest); }
-            } catch (JSONException e) { if (error.isEmpty()) error = "整理失败：" + reason(e); }
+                // Recheck after the due/key checks; a persistent write failure must not trigger another model request.
+                dayForRequest(c, d);
+                if (epoch != round) return;
+                JSONObject timeline = requests.summarize(d, segs, key);
+                if (!saveSummary(c, round, d, day, timeline, System.currentTimeMillis())) return;
+            } catch (StorageError local) { blockedDays.add(d); }
+            catch (JSONException e) { if (error.isEmpty()) error = "整理失败：" + reason(e); }
             // The key, the balance or the network: the other days would fail the same way, so they wait for the next round.
             catch (IOException e) { if (error.isEmpty()) error = "整理失败：" + reason(e); break; }
         }
-        prefs(c).edit().putString("lastError", error).apply();
+        if (!blockedDays.isEmpty()) error = String.join("、", blockedDays) + "：" + STORAGE_MESSAGE + (error.isEmpty() ? "" : "；" + error);
+        synchronized (LOCK) { if (epoch == round) prefs(c).edit().putString("lastError", error).apply(); }
     }
     /** False when 清除全部 came after the round began: the text is dropped with everything else. */
-    private static boolean append(Context c, int round, String d, long start, long end, String text) throws IOException, JSONException {
+    static boolean append(Context c, int round, String d, long start, long end, String text) throws IOException, JSONException {
         synchronized (LOCK) {
             if (epoch != round) return false;
-            JSONObject day = day(c, d); JSONArray segs = day.optJSONArray("segments"); if (segs == null) segs = new JSONArray();
+            JSONObject day = readDay(c, d); JSONArray segs = day.optJSONArray("segments"); if (segs == null) segs = new JSONArray();
+            // The day save can succeed before the audio deletion (process death, or a failed delete). Keep the first
+            // transcript for that exact recorded interval and do not count it twice when the audio is retried.
+            for (int i = 0; i < segs.length(); i++) {
+                JSONObject existing = segs.optJSONObject(i);
+                if (existing != null && existing.optLong("start", -1) == start && existing.optLong("end", -1) == end) return true;
+            }
+            // Segments are append-only. Bootstrap a legacy checkpoint BEFORE appending, so a delayed older
+            // segment cannot disappear below summarizedThrough. Existing segment contents and fields are retained.
+            if (!day.has("summarizedSegmentCount")) day.put("summarizedSegmentCount", segs.length() - pendingSummarySegments(day));
             segs.put(new JSONObject().put("start", start).put("end", end).put("text", text.length() > 20_000 ? text.substring(0, 20_000) : text));
-            day.put("segments", segs); save(c, d, day); return true;
+            day.put("segments", segs);
+            save(c, d, day); return true;
+        }
+    }
+    /** Commit the source snapshot used for this request; re-read to preserve completion marks made while waiting. */
+    static boolean saveSummary(Context c, int round, String d, JSONObject source, JSONObject timeline, long at) throws IOException, JSONException {
+        synchronized (LOCK) {
+            if (epoch != round) return false;
+            JSONObject latest = readDay(c, d);
+            long newest = 0; JSONArray segs = source.optJSONArray("segments");
+            if (segs != null) for (int i = 0; i < segs.length(); i++) {
+                JSONObject segment = segs.optJSONObject(i); if (segment != null) newest = Math.max(newest, segment.optLong("end"));
+            }
+            latest.put("timeline", timeline).put("summarizedThrough", newest).put("summarizedAt", at)
+                .put("summarizedSegmentCount", segs == null ? 0 : segs.length());
+            save(c, d, latest); return true;
         }
     }
     /** A status the transcription service gives one file (bad, too large, an unknown format), not the key or the settings. */
     static boolean fileRefused(int status) { return status == 400 || status == 413 || status == 415 || status == 422; }
     /**
-     * Days whose timeline may be behind, newest first: today, the days just transcribed into, and the last three days with
-     * a record. Talk after a day's last hourly summary is summarized on the first round after it, the next morning included.
+     * Days whose timeline may be behind, newest first: all retained days, today and days just transcribed into.
+     * A multi-day service outage must not leave older transcripts permanently outside the retry window.
      */
     static List<String> summaryDays(Collection<String> transcribed, List<String> days, String today) {
         Set<String> out = new TreeSet<>(Comparator.reverseOrder()); out.add(today); out.addAll(transcribed);
-        List<String> newest = new ArrayList<>(days); newest.sort(Comparator.reverseOrder()); out.addAll(newest.subList(0, Math.min(3, newest.size())));
+        out.addAll(days);
         return new ArrayList<>(out);
     }
-    /** New text since the last summary, and today's summary at most hourly unless {@code force}; a past day at once. */
-    static boolean summaryDue(boolean force, boolean today, long newest, long through, long summarizedAt, long now) {
-        return newest > through && (force || !today || now - summarizedAt >= SUMMARY_INTERVAL);
+    /** Counts newly appended records even when their recording time is before the previous summary watermark.
+     * Legacy files retain their timestamp behavior until the next append/summary adds the count checkpoint. */
+    static int pendingSummarySegments(JSONObject day) {
+        JSONArray segs = day.optJSONArray("segments"); if (segs == null) return 0;
+        if (day.has("summarizedSegmentCount")) return segs.length() - Math.min(segs.length(), Math.max(0, day.optInt("summarizedSegmentCount")));
+        int newer = 0;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject segment = segs.optJSONObject(i);
+            if (segment != null && segment.optLong("end") > day.optLong("summarizedThrough", 0)) newer++;
+        }
+        return newer;
+    }
+    static boolean summaryDue(boolean force, boolean today, JSONObject day, long now) {
+        return pendingSummarySegments(day) > 0 && (force || !today || now - day.optLong("summarizedAt", 0) >= SUMMARY_INTERVAL);
     }
     static String reason(Exception e) {
+        if (e instanceof StorageError) return STORAGE_MESSAGE;
         if (e instanceof HttpError) {
             int s = ((HttpError) e).status;
             return switch (s) { case 401, 403 -> "API Key 无效或没有权限"; case 402 -> "账户余额不足"; case 413 -> "录音文件过大"; case 429 -> "请求过于频繁，稍后自动重试"; default -> s >= 500 ? "服务暂不可用（HTTP " + s + "）" : "请求被拒绝（HTTP " + s + "）"; };
         }
         return e instanceof JSONException ? "返回内容无法解析" : "网络不可用，稍后自动重试";
     }
+    static final class StorageError extends IOException { StorageError(Exception cause) { super("local record unavailable", cause); } }
     static final class HttpError extends IOException { final int status; HttpError(int status) { super("HTTP " + status); this.status = status; } }
 
     /** POST {base}/audio/transcriptions with the segment as multipart form data; the OpenAI-compatible reply is {"text": …}. */
@@ -372,7 +480,9 @@ final class MindBall {
             byte[] head = multipartHead(boundary, model, audio.getName()), tail = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8);
             h.setFixedLengthStreamingMode(head.length + audio.length() + tail.length);
             try (OutputStream out = h.getOutputStream(); InputStream in = new FileInputStream(audio)) { out.write(head); byte[] b = new byte[16384]; int n; while ((n = in.read(b)) > 0) out.write(b, 0, n); out.write(tail); }
-            return new JSONObject(body(h)).optString("text", "");
+            Object text = new JSONObject(body(h)).get("text");
+            if (!(text instanceof String)) throw new JSONException("transcription text must be a string");
+            return (String) text;
         } finally { h.disconnect(); }
     }
     static byte[] multipartHead(String boundary, String model, String filename) {
@@ -427,8 +537,8 @@ final class MindBall {
     static JSONObject parseTimeline(String content) throws JSONException {
         String json = content == null ? "" : content.trim();
         if (json.startsWith("```")) json = json.replaceAll("^```(?:json)?\\s*", "").replaceAll("\\s*```$", "");
-        JSONObject in = new JSONObject(json); JSONArray items = in.optJSONArray("items"); List<JSONObject> kept = new ArrayList<>();
-        if (items != null) for (int i = 0; i < items.length() && kept.size() < 200; i++) {
+        JSONObject in = new JSONObject(json); JSONArray items = in.getJSONArray("items"); List<JSONObject> kept = new ArrayList<>();
+        for (int i = 0; i < items.length() && kept.size() < 200; i++) {
             JSONObject it = items.optJSONObject(i); if (it == null) continue;
             String title = cap(it.optString("title"), 80); if (title.isEmpty()) continue;
             String time = it.optString("time").trim(); if (!time.matches("([01]\\d|2[0-3]):[0-5]\\d")) time = time.matches("\\d:[0-5]\\d") ? "0" + time : "";

@@ -62,6 +62,13 @@ final class UURemotePage {
 
     private static void computers(Context ctx, ConsoleTheme t, LinearLayout parent, boolean ready) {
         List<UURemote.Device> all = devices(ctx);
+        if (all == null) {
+            LinearLayout c = t.card(parent); TextView h = t.text("我的电脑", 15, true); h.setAccessibilityHeading(true); c.addView(h);
+            TextView e = t.text(UURemote.bindText("local_devices_unreadable"), 14, false); e.setTextColor(t.warning); e.setPadding(0, t.dp(8), 0, t.dp(4)); c.addView(e);
+            Button bind = t.button("绑定电脑", () -> bind(ctx, null)); bind.setEnabled(false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = t.dp(12); c.addView(bind, lp);
+            return;
+        }
         LinearLayout c = t.card(parent); TextView h = t.text("我的电脑" + (all.isEmpty() ? "" : " · " + all.size()), 15, true); h.setAccessibilityHeading(true); c.addView(h);
         if (all.isEmpty()) { TextView e = t.text("还没有绑定电脑。绑定后在这里一键远控。", 14, false); e.setPadding(0, t.dp(8), 0, t.dp(4)); c.addView(e); }
         for (UURemote.Device d : all) row(ctx, t, c, d, ready);
@@ -103,7 +110,7 @@ final class UURemotePage {
 
     private static void bind(Context ctx, String replace) {
         if (fixture()) { toast(ctx, "预览版不打开 UU 远程"); return; }
-        if (!UURemote.bind(ctx, replace)) toast(ctx, "无法打开 UU 远程");
+        if (!UURemote.bind(ctx, replace)) toast(ctx, UURemote.devices(ctx) == null ? UURemote.bindText("local_devices_unreadable") : "无法打开 UU 远程");
     }
     private static void rebind(Context ctx, UURemote.Device d) { bind(ctx, d.key); }
     private static void control(Context ctx, UURemote.Device d, int windowType) {

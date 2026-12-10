@@ -343,6 +343,9 @@ public final class AuthSession {
         }
     }
 
+    /** In-memory fence for responses that must not cross a sign-in or sign-out. */
+    public long sessionGeneration() { synchronized (STATE_LOCK) { return generation; } }
+
     /** Locally stored session presence only; does not claim server validity. */
     public boolean hasSession() {
         synchronized (STATE_LOCK) {

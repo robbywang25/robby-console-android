@@ -122,6 +122,7 @@ public final class NoticesTest {
     private static JSONObject codex(String id, String email, long now, Integer remaining, boolean unlimited) throws Exception {
         JSONObject a = new JSONObject().put("id", id).put("provider", "OpenAI").put("product", "codex").put("label", "ChatGPT Codex")
             .put("profile", new JSONObject().put("email", email)).put("status", "connected").put("lastSuccessAt", iso(now))
+            .put("sourceCollectedAt", iso(now))
             .put("windows", new JSONArray().put(window("weekly", "每周", 80, T0 - 3 * DAY, T0 + 4 * DAY)));
         if (unlimited) a.put("credits", new JSONObject().put("unlimited", true).put("remaining", remaining == null ? 0 : remaining));
         else if (remaining != null) a.put("credits", new JSONObject().put("unlimited", false).put("remaining", remaining));

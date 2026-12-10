@@ -43,11 +43,11 @@ final class TokensModel {
         return tightest == null ? List.of() : List.of(new Period(null, tightest));
     }
     /**
-     * The small line under a Codex row on the 看板, as on iOS: Points (「正在用 Points」 once the default quota is spent or
-     * not allowed), then the reset cards with the earliest expiry among the available ones. Claude's line has its resets,
-     * then its reset cards. Null when there is nothing to say.
+     * A Codex row shows the fresh permission reading, Points balance and earliest reset card expiry.
+     * Claude's line shows its resets and reset cards. Null when there is nothing to say.
      */
     static String boardExtras(JSONObject account, boolean fresh, long now, java.time.ZoneId zone) {
+        if (isCollectionPaused(account)) return lastReadingLine(account, zone);
         // Claude: both resets on the small line, the 5-hour one first. They come from resetsAt, so a stale reading still
         // shows when its window starts over; a 5-hour window already past says so instead of vanishing.
         if ("claude".equals(account.opt("product"))) {
@@ -60,11 +60,12 @@ final class TokensModel {
         }
         if (!"codex".equals(account.opt("product"))) return null;
         List<String> parts = new ArrayList<>();
+        if (fresh) parts.add(codexRouteLabel(account.optJSONObject("usageRoute")));
         JSONObject credits = account.optJSONObject("credits");
         if (credits != null) {
             Object left = credits.opt("remaining");
             if (Boolean.TRUE.equals(credits.opt("unlimited"))) parts.add("Points 不限量");
-            else if (left instanceof Number) parts.add((usesPoints(account) ? "正在用 Points " : "Points ") + new java.text.DecimalFormat("#,##0.#").format(((Number) left).doubleValue()));
+            else if (left instanceof Number) parts.add("Points " + new java.text.DecimalFormat("#,##0.#").format(((Number) left).doubleValue()));
         }
         String cards = cardsPart(account, now, zone); if (cards != null) parts.add(cards);
         if (parts.isEmpty()) return null;
@@ -102,15 +103,17 @@ final class TokensModel {
         Object p = r == null ? null : r.opt("provenance"); return "official-web".equals(p) || "owner-confirmed".equals(p) ? (String) p : null;
     }
     private static String monthDay(long ms, ZoneId zone) { java.time.LocalDate d = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate(); return d.getMonthValue() + "月" + d.getDayOfMonth() + "日"; }
-    /** iOS's rule: Codex is on Points when its default quota is spent or not allowed and a Points balance is known. */
-    static boolean usesPoints(JSONObject account) {
-        JSONObject credits = account.optJSONObject("credits"), route = account.optJSONObject("usageRoute");
-        if (!"codex".equals(account.opt("product")) || credits == null || !(credits.opt("remaining") instanceof Number)) return false;
-        JSONObject primary = null; JSONArray all = account.optJSONArray("windows");
-        if (all != null) for (int i = 0; i < all.length() && primary == null; i++) { JSONObject w = all.optJSONObject(i); if (w != null && "default".equals(w.opt("quotaGroup"))) primary = w; }
-        if (all != null) for (int i = 0; i < all.length() && primary == null; i++) { JSONObject w = all.optJSONObject(i); if (w != null && !"reserve".equals(w.opt("quotaGroup"))) primary = w; }
-        Double left = primary == null ? null : remaining(primary);
-        return (left != null && left == 0) || (route != null && Boolean.FALSE.equals(route.opt("defaultAllowed")));
+    /** Provider permissions describe eligibility at sampling time. Balances do not identify a billing route. */
+    private static String codexRouteLabel(JSONObject route) {
+        if (route == null) return "使用路径待确认";
+        Object ordinary = route.opt("defaultAllowed"), points = route.opt("pointsAllowed");
+        if (Boolean.TRUE.equals(ordinary)) return "套餐可用";
+        if (!Boolean.FALSE.equals(ordinary)) return "使用路径待确认";
+        if (Boolean.TRUE.equals(points)) return "预计使用 Points";
+        if (!Boolean.FALSE.equals(points)) return "使用路径待确认";
+        Object reserve = route.opt("reserveAllowed");
+        if (Boolean.TRUE.equals(reserve)) return "套餐和 Points 均不可用";
+        return Boolean.FALSE.equals(reserve) ? "无可用路径" : "使用路径待确认";
     }
     /** How long the Token cards and page wait before reading again: the server's refreshAfterSeconds within 15 s – 5 min, else 30 s. */
     static long refreshMs(JSONObject data) { int s = data == null ? 30 : data.optInt("refreshAfterSeconds", 30); return Math.max(15, Math.min(300, s <= 0 ? 30 : s)) * 1000L; }
@@ -122,6 +125,7 @@ final class TokensModel {
     }
     static String status(String s) {
         switch (s == null ? "" : s) {
+            case "collection_paused": return "已关闭采集";
             case "connected": return "已更新";
             case "stale": return "待更新";
             case "needs_auth": return "待授权";
@@ -182,7 +186,7 @@ final class TokensModel {
         return !"not_configured".equals(a.opt("status")) && !"chatgpt-dots".equals(product) && !"chatgpt-chat".equals(product);
     }
     static boolean calendarEligible(JSONObject a, JSONObject catalogEntry) {
-        if (a == null) return false;
+        if (a == null || isCollectionPaused(a)) return false;
         Object cal = a.has("calendarEligible") ? a.opt("calendarEligible") : catalogEntry == null ? null : catalogEntry.opt("calendarEligible");
         if (cal instanceof Boolean) return (Boolean) cal;
         return shownOnPage(a, catalogEntry) && !"api".equals(category(a, catalogEntry));
@@ -359,19 +363,45 @@ final class TokensModel {
         return (product != null ? product : clean(a.opt("provider")).isEmpty() ? "账号" : clean(a.opt("provider"))) + ("not_configured".equals(a.opt("status")) ? " 待连接" : " 身份待核实");
     }
     private static long at(Object v) { if (!(v instanceof String)) return -1; try { return Instant.parse((String) v).toEpochMilli(); } catch (RuntimeException e) { return -1; } }
+    /** Only a literal false stops collection; absent fields keep the legacy presentation. */
+    static boolean isCollectionPaused(JSONObject a) {
+        JSONObject collection = a == null ? null : a.optJSONObject("collection");
+        return collection != null && Boolean.FALSE.equals(collection.opt("enabled"));
+    }
+    /** Source time describes the saved reading; checkedAt and collection.changedAt are not reading times. */
+    static String lastReadingLine(JSONObject a, ZoneId zone) {
+        long seen = at(a.opt("sourceCollectedAt"));
+        if (seen < 0) seen = at(a.opt("lastSuccessAt"));
+        return "上次读数：" + (seen < 0 ? "未提供" : longTime(seen, zone));
+    }
     private static List<JSONObject> windows(JSONObject a) {
         List<JSONObject> out = new ArrayList<>(); JSONArray all = a.optJSONArray("windows");
         if (all != null) for (int i = 0; i < all.length(); i++) { JSONObject w = all.optJSONObject(i); if (w != null) out.add(w); }
         return out;
     }
-    /** The web's statusOf: a connected reading older than two minutes, or past a reset, is 待更新. */
+    /** A cached Codex board still has to age its source and window readings between requests. */
+    static String boardStatus(JSONObject account, long now) {
+        if (isCollectionPaused(account)) return "collection_paused";
+        if (!"codex".equals(account.opt("product"))) return account.optString("status");
+        return effectiveStatus(account, now);
+    }
+    private static boolean recent(Object timestamp, long now) {
+        long seen = at(timestamp);
+        return seen >= 0 && now - seen <= 120_000L && seen <= now + 60_000L;
+    }
+    /** Shared board/detail freshness: Codex also needs a recent source reading, independently of collection success. */
     static String effectiveStatus(JSONObject a, long now) {
+        if (isCollectionPaused(a)) return "collection_paused";
         String s = String.valueOf(a.opt("status"));
         if (!List.of("connected", "stale", "needs_auth", "unavailable", "not_configured").contains(s)) return "unavailable";
         if (!s.equals("connected")) return s;
-        long seen = at(a.opt("lastSuccessAt"));
-        if (seen < 0 || now - seen > 120_000L || seen > now + 60_000L) return "stale";
-        for (JSONObject w : windows(a)) { long r = at(w.opt("resetsAt")); if (r >= 0 && r <= now) return "stale"; }
+        if (!recent(a.opt("lastSuccessAt"), now)) return "stale";
+        if ("codex".equals(a.opt("product")) && !recent(a.opt("sourceCollectedAt"), now)) return "stale";
+        for (JSONObject w : windows(a)) {
+            if ("codex".equals(a.opt("product")) && "reserve".equals(w.opt("quotaGroup"))) continue;
+            long reset = at(w.opt("resetsAt"));
+            if (reset >= 0 && reset <= now) return "stale";
+        }
         return s;
     }
     static String number(double v) { return new java.text.DecimalFormat("#,##0.##").format(v); }
@@ -381,6 +411,7 @@ final class TokensModel {
     }
     /** The big value in the tile's corner. Claude says 已更新 there, its balances follow below. */
     static String headline(JSONObject a, long now) {
+        if (isCollectionPaused(a)) return "已关闭采集";
         String status = effectiveStatus(a, now);
         if (!status.equals("connected")) return "unsupported".equals(a.opt("reason")) ? "暂无额度接口" : "duplicate".equals(a.opt("reason")) ? "重复账号" : status(status);
         if ("claude".equals(a.opt("product"))) return "已更新";
@@ -425,7 +456,7 @@ final class TokensModel {
             JSONObject credits = a.optJSONObject("credits"), cards = a.optJSONObject("resetCredits");
             String points = credits == null ? "未提供" : Boolean.TRUE.equals(credits.opt("unlimited")) ? "不限量" : credits.opt("remaining") instanceof Number ? number(((Number) credits.opt("remaining")).doubleValue()) : "未提供";
             return List.of(new String[] {historical && credits != null ? "上次 Points" : "Points 点数", points},
-                    new String[] {"重置卡", cards != null && cards.opt("available") instanceof Number ? ((Number) cards.opt("available")).intValue() + " 张" : "未提供"});
+                    new String[] {isCollectionPaused(a) ? "上次重置卡" : "重置卡", cards != null && cards.opt("available") instanceof Number ? ((Number) cards.opt("available")).intValue() + " 张" : "未提供"});
         }
         if ("claude".equals(a.opt("product"))) {
             List<String[]> out = new ArrayList<>(); JSONObject five = null, week = null;
@@ -454,6 +485,7 @@ final class TokensModel {
     /** Reset deadlines: Claude's 5-hour and weekly resets, otherwise the next reset of any window. */
     static List<String> resetLines(JSONObject a, ZoneId zone) { return resetLines(a, zone, System.currentTimeMillis()); }
     static List<String> resetLines(JSONObject a, ZoneId zone, long now) {
+        if (isCollectionPaused(a)) return List.of();
         if ("claude".equals(a.opt("product"))) {
             JSONObject five = null, week = null;
             for (Period p : boardWindows(a)) { if ("5 小时".equals(p.label)) five = p.window; if ("每周".equals(p.label)) week = p.window; }
@@ -493,14 +525,22 @@ final class TokensModel {
                     granted >= 0 ? longTime(granted, zone) + " 领取" : starts >= 0 ? longTime(starts, zone) + " 起可用" : "领取时间未提供"});
         }
         List<String> notes = new ArrayList<>();
-        int available = data != null && data.opt("available") instanceof Number ? ((Number) data.opt("available")).intValue() : 0;
+        Integer available = null;
+        Object count = data == null ? null : data.opt("available");
+        if (count instanceof Number) {
+            try {
+                int value = new java.math.BigDecimal(count.toString()).intValueExact();
+                if (value >= 0) available = value;
+            } catch (NumberFormatException | ArithmeticException ignored) { /* Unknown count. */ }
+        }
         long seen = data == null ? -1 : at(data.opt("detailsAt"));
-        if (reported) notes.add("你确认有 " + available + " 张，待自动核验" + (seen >= 0 ? "（" + DateTimeFormatter.ofPattern("MM/dd").format(Instant.ofEpochMilli(seen).atZone(zone)) + "）" : ""));
+        // A user-reported count stays its own branch even when the number is missing, so it never reads as web-verified.
+        if (reported) notes.add((available != null ? "你确认有 " + available + " 张，待自动核验" : "你确认的重置卡待自动核验") + (seen >= 0 ? "（" + DateTimeFormatter.ofPattern("MM/dd").format(Instant.ofEpochMilli(seen).atZone(zone)) + "）" : ""));
         else if (web && seen >= 0) notes.add("官网核验：" + longTime(seen, zone));
         if (data != null && data.opt("applicable") instanceof Number) notes.add((web ? "核验时" : "当前") + "可使用 " + ((Number) data.opt("applicable")).intValue() + " 张");
         if (data == null) notes.add("重置卡明细暂未读取");
-        else if (items.isEmpty()) notes.add(available > 0 ? "共有 " + available + " 张，逐张明细暂未读取" : "暂无可用卡片");
-        String pending = !reported && data != null && !items.isEmpty() && available > unused ? "部分可用卡明细待更新" : null;
+        else if (items.isEmpty()) notes.add(available == null ? "重置卡数量未提供" : available > 0 ? "共有 " + available + " 张，逐张明细暂未读取" : "暂无可用卡片");
+        String pending = !reported && available != null && !items.isEmpty() && available > unused ? "部分可用卡明细待更新" : null;
         return new Cards("重置卡明细" + (historical && data != null && !reported ? "（上次记录）" : ""), notes, items, pending);
     }
 }

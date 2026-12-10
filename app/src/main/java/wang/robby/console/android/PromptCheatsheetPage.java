@@ -129,11 +129,35 @@ final class PromptCheatsheetPage {
         return out;
     }
 
-    static List<PromptItem> loadLocal(Context ctx) {
+    interface LocalStore {
+        String read();
+        void write(String raw);
+    }
+
+    static final class LocalPrompts {
+        final List<PromptItem> items;
+        final boolean unreadable;
+        LocalPrompts(List<PromptItem> items, boolean unreadable) {
+            this.items = items;
+            this.unreadable = unreadable;
+        }
+    }
+
+    private static LocalStore localStore(Context ctx) {
+        SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return new LocalStore() {
+            @Override public String read() { return prefs.getString(KEY_LOCAL, null); }
+            @Override public void write(String raw) { prefs.edit().putString(KEY_LOCAL, raw).apply(); }
+        };
+    }
+
+    static LocalPrompts loadLocal(Context ctx) {
+        return parseLocal(ctx == null ? null : localStore(ctx).read());
+    }
+
+    static LocalPrompts parseLocal(String raw) {
         List<PromptItem> out = new ArrayList<>();
-        if (ctx == null) return out;
-        String raw = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_LOCAL, null);
-        if (raw == null || raw.isEmpty()) return out;
+        if (raw == null || raw.isEmpty()) return new LocalPrompts(out, false);
         try {
             JSONArray arr = new JSONArray(raw);
             for (int i = 0; i < arr.length() && i < 100; i++) {
@@ -153,11 +177,19 @@ final class PromptCheatsheetPage {
                     true
                 ));
             }
-        } catch (JSONException ignored) { }
-        return out;
+        } catch (JSONException ignored) {
+            return new LocalPrompts(new ArrayList<>(), true);
+        }
+        return new LocalPrompts(out, false);
     }
 
-    private static void saveLocal(Context ctx, List<PromptItem> items) {
+    private static boolean saveLocal(Context ctx, List<PromptItem> items) {
+        return saveLocal(localStore(ctx), items, false);
+    }
+
+    static boolean saveLocal(LocalStore store, List<PromptItem> items, boolean confirmOverwrite) {
+        // Re-read at the write boundary, including deletion, rather than trusting an earlier load.
+        if (parseLocal(store.read()).unreadable && !confirmOverwrite) return false;
         JSONArray arr = new JSONArray();
         for (PromptItem it : items) {
             if (!it.local) continue;
@@ -167,7 +199,8 @@ final class PromptCheatsheetPage {
                 arr.put(new JSONObject().put("id", it.id).put("title", it.title).put("body", it.body).put("tag", tag));
             } catch (JSONException ignored) { }
         }
-        ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_LOCAL, arr.toString()).apply();
+        store.write(arr.toString());
+        return true;
     }
 
     static boolean isCompatible(JSONObject p) {
@@ -195,7 +228,8 @@ final class PromptCheatsheetPage {
 
     private static void draw(Context ctx, ConsoleTheme theme, LinearLayout box, List<PromptItem> serverItems, String fallbackNote) {
         box.removeAllViews();
-        List<PromptItem> localItems = loadLocal(ctx);
+        LocalPrompts local = loadLocal(ctx);
+        List<PromptItem> localItems = local.items;
         List<PromptItem> all = new ArrayList<>();
         all.addAll(localItems);
         all.addAll(serverItems);
@@ -206,6 +240,12 @@ final class PromptCheatsheetPage {
             TextView nt = theme.text(fallbackNote, 13, false);
             nt.setTextColor(theme.warning);
             banner.addView(nt);
+        }
+        if (local.unreadable) {
+            LinearLayout banner = theme.card(box);
+            TextView warning = theme.text("本机提示词无法读取，原内容已保留。", 13, false);
+            warning.setTextColor(theme.warning);
+            banner.addView(warning);
         }
 
         LinearLayout toolbar = new LinearLayout(ctx);
@@ -325,7 +365,9 @@ final class PromptCheatsheetPage {
             Button delBtn = theme.button("删除", () -> {
                 List<PromptItem> next = new ArrayList<>();
                 for (PromptItem x : localItems) if (!x.id.equals(it.id)) next.add(x);
-                saveLocal(ctx, next);
+                if (!saveLocal(ctx, next)) {
+                    Toast.makeText(ctx, "本机提示词无法读取，未删除", Toast.LENGTH_SHORT).show();
+                }
                 onMutateLocal.run();
             });
             delBtn.setTextColor(theme.danger);
@@ -419,11 +461,29 @@ final class PromptCheatsheetPage {
             }
             String tag = clean(tagIn.getText().toString());
             if (tag.isEmpty()) tag = "常用";
-            List<PromptItem> next = loadLocal(ctx);
-            next.add(0, new PromptItem("local-" + System.currentTimeMillis(), title, body, extractVariables(body), List.of(tag, "本机"), List.of(), true, true));
-            saveLocal(ctx, next);
-            dlg.dismiss();
-            draw(ctx, theme, box, serverItems, fallbackNote);
+            LocalStore store = localStore(ctx);
+            List<PromptItem> next = parseLocal(store.read()).items;
+            PromptItem added = new PromptItem("local-" + System.currentTimeMillis(), title, body, extractVariables(body), List.of(tag, "本机"), List.of(), true, true);
+            next.add(0, added);
+            Runnable finish = () -> {
+                dlg.dismiss();
+                draw(ctx, theme, box, serverItems, fallbackNote);
+            };
+            if (saveLocal(store, next, false)) {
+                finish.run();
+            } else {
+                AlertDialog confirm = new AlertDialog.Builder(ctx)
+                    .setTitle("替换无法读取的本机提示词？")
+                    .setMessage("替换会清除无法读取的旧内容，只保留这次的新模板。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("替换并保存", (d, w) -> {
+                        saveLocal(store, List.of(added), true);
+                        finish.run();
+                    })
+                    .create();
+                confirm.show();
+                theme.dialog(confirm);
+            }
         });
     }
 

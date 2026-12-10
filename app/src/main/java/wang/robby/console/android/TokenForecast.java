@@ -199,7 +199,8 @@ final class TokenForecast {
 
     private static Long optLong(JSONObject o, String key) {
         Object v = o == null ? null : o.opt(key);
-        return v instanceof Number n && Double.isFinite(n.doubleValue()) ? Math.max(0L, n.longValue()) : null;
+        return v instanceof Number n && Double.isFinite(n.doubleValue()) && n.doubleValue() >= 0
+            ? n.longValue() : null;
     }
 
     private static Boolean optBool(JSONObject o, String key) {

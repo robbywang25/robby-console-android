@@ -62,6 +62,26 @@ public class DeviceCoordinatorTest {
         assertEquals(0, f.backend.starts); assertEquals(0, observer.info); assertFalse(f.coordinator.busy());
         f.coordinator.login(); f.worker.drain(); f.main.drain(); assertEquals(1, observer.urls);
     }
+    @Test public void deviceApprovalCompletedInBackgroundReplaysSessionToResumedOwner() {
+        for (boolean recreated : new boolean[]{false, true}) {
+            Fixture f = new Fixture();
+            Observer old = new Observer(), fresh = recreated ? new Observer() : old;
+            f.coordinator.attach(old); f.main.drain();
+            f.coordinator.loginWithDevice(); f.worker.drain(); f.main.drain();
+            assertEquals(1, old.info);
+            int beforePause = old.changes;
+            f.coordinator.detach(old); f.scheduler.drain(); f.main.drain();
+            assertTrue(f.backend.session);
+            assertFalse(f.coordinator.busy());
+            assertEquals(beforePause, old.changes);
+            int beforeResume = fresh.changes;
+            f.coordinator.attach(fresh); f.main.drain();
+            assertEquals("attach must replay auth state after approval without another poll", beforeResume + 1, fresh.changes);
+            assertTrue(f.backend.session);
+            assertNull(f.coordinator.deviceAuthorization());
+            assertTrue(f.scheduler.tasks.isEmpty());
+        }
+    }
     @Test public void cancelRemovesInfoAndScheduledPollCannotRunAgainstNextGeneration() {
         Fixture f = new Fixture(); f.coordinator.loginWithDevice(); f.worker.drain();
         assertNotNull(f.coordinator.deviceAuthorization()); long prior = f.backend.epoch;

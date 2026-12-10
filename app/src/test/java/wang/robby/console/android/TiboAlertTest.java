@@ -34,6 +34,53 @@ public final class TiboAlertTest {
         List<TiboAlert> late = parse(alert("2111600000000000003", "cards-scheduled", NOW - 30 * H, NOW + H), alert("2111600000000000004", "reset-announced", NOW - 30 * H, 0));
         assertEquals("a day-old post rings only while its time is ahead", List.of("2111600000000000003"), TiboAlert.due(late, Set.of(), true, NOW - 40 * H, NOW).stream().map(a -> a.id).toList());
     }
+    @Test public void failedRingLeavesPersistedIdsAvailableForRetry() throws Exception {
+        List<TiboAlert> alerts = parse(alert("2111600000000000001", "reset-scheduled", NOW, NOW + H));
+        Set<String> persisted = new HashSet<>(Set.of("previous"));
+        List<TiboAlert> due = TiboAlert.due(alerts, persisted, true, NOW - H, NOW);
+        RuntimeException refused = new IllegalStateException("notification submission failed");
+        try {
+            TiboAlert.deliver(alerts, due, persisted, (a, more) -> { throw refused; }, next -> {
+                persisted.clear(); persisted.addAll(next);
+            });
+            fail("ring failure must reach the check's error handler");
+        } catch (RuntimeException failure) {
+            assertSame(refused, failure);
+        }
+        assertEquals(Set.of("previous"), persisted);
+        assertEquals(due, TiboAlert.due(alerts, persisted, true, NOW - H, NOW));
+    }
+
+    @Test public void successfulRingSavesAllIdsOnlyAfterSubmission() throws Exception {
+        List<TiboAlert> alerts = parse(alert("2111600000000000001", "reset-scheduled", NOW - 1, NOW + H),
+            alert("2111600000000000002", "cards-announced", NOW, 0));
+        Set<String> persisted = new HashSet<>(Set.of("previous"));
+        List<String> calls = new ArrayList<>();
+        TiboAlert.deliver(alerts, TiboAlert.due(alerts, persisted, true, NOW - H, NOW), persisted, (a, more) -> {
+            assertEquals(Set.of("previous"), persisted);
+            assertEquals("2111600000000000002", a.id);
+            assertEquals(Integer.valueOf(1), more);
+            calls.add("ring");
+        }, next -> {
+            calls.add("save"); persisted.clear(); persisted.addAll(next);
+        });
+        assertEquals(List.of("ring", "save"), calls);
+        assertEquals(Set.of("previous", "2111600000000000001", "2111600000000000002"), persisted);
+        assertTrue(TiboAlert.due(alerts, persisted, true, NOW - H, NOW).isEmpty());
+    }
+
+    @Test public void firstCheckSavesBaselineWithoutRinging() throws Exception {
+        List<TiboAlert> alerts = parse(alert("2111600000000000001", "reset-scheduled", NOW, NOW + H));
+        Set<String> persisted = new HashSet<>();
+        List<Set<String>> writes = new ArrayList<>();
+        TiboAlert.deliver(alerts, TiboAlert.due(alerts, persisted, false, NOW - H, NOW), persisted,
+            (a, more) -> fail("the first check must not ring"), next -> {
+                writes.add(new HashSet<>(next)); persisted.addAll(next);
+            });
+        assertEquals(List.of(Set.of("2111600000000000001")), writes);
+        assertTrue(TiboAlert.due(alerts, persisted, true, NOW - H, NOW).isEmpty());
+    }
+
     @Test public void alarmTextSaysWhatAndWhen() throws Exception {
         TiboAlert a = TiboAlert.from(alert("2111600000000000001", "reset-scheduled", NOW - H, NOW + 2 * H + 5 * 60_000L));
         assertEquals("Tibo 定好了额度重置时间", a.heading());

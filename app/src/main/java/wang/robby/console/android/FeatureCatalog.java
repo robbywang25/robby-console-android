@@ -103,6 +103,16 @@ public final class FeatureCatalog {
         Map.entry("wechat-login-audit", "微信 登录 审计 wechat login"),
         Map.entry("secrets", "密钥 凭证 credential"));
 
+    // Initialize after both the catalog and aliases; keep per-keystroke work limited to the query and matching.
+    private static final Map<Feature, String> SEARCH_INDEX = buildSearchIndex();
+    private static Map<Feature, String> buildSearchIndex() {
+        Map<Feature, String> index = new java.util.HashMap<>();
+        for (Feature f : FEATURES) {
+            index.put(f, normalize(String.join(" ", f.id, f.title, f.subtitle, f.group, ALIASES.getOrDefault(f.id, ""))));
+        }
+        return Collections.unmodifiableMap(index);
+    }
+
     /**
      * Features whose title, description, id, section or aliases contain every term of the query, in catalog order.
      * Case, width and accents are ignored; a blank query returns everything except the internal 工作台 entry.
@@ -112,7 +122,7 @@ public final class FeatureCatalog {
         List<Feature> out = new ArrayList<>();
         for (Feature f : FEATURES) {
             if (f.id.equals("overview")) continue;
-            String text = normalize(String.join(" ", f.id, f.title, f.subtitle, f.group, ALIASES.getOrDefault(f.id, "")));
+            String text = SEARCH_INDEX.get(f);
             boolean all = true; for (String term : terms) if (!term.isEmpty() && !text.contains(term)) { all = false; break; }
             if (all) out.add(f);
         }

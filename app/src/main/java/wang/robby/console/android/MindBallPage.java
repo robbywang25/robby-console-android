@@ -53,10 +53,12 @@ final class MindBallPage {
         ConsoleTheme t = new ConsoleTheme(ctx); boolean preview = PreviewMode.isBuild();
         views(ctx, t, container);
         if (board) { board(ctx, t, container, preview); return; }
-        List<String> days = preview ? List.of(MindBall.today()) : MindBall.days(ctx);
+        List<String> days = recordDays(preview ? List.of(MindBall.today()) : MindBall.days(ctx), MindBall.today());
         if (selected == null || !days.contains(selected)) selected = MindBall.today();
         JSONObject day = preview ? PreviewMode.mindBall() : MindBall.day(ctx, selected);
         if (days.size() > 1) dayChips(ctx, t, container, days);
+        String readError = MindBall.readError(day);
+        if (!readError.isEmpty()) { container.addView(t.info(List.of(selected + "：" + readError))); return; }
         timeline(ctx, t, container, day);
         transcript(ctx, t, container, day);
     }
@@ -99,6 +101,10 @@ final class MindBallPage {
         JSONObject day = byDay.containsKey(today) ? byDay.get(today) : new JSONObject();
         control(ctx, t, parent, preview, day);
         todayCard(ctx, t, parent, day);
+        for (Map.Entry<String, JSONObject> entry : byDay.entrySet()) {
+            if (!entry.getKey().equals(today) && !MindBall.readError(entry.getValue()).isEmpty())
+                parent.addView(t.info(List.of(entry.getKey() + "：" + MindBall.readError(entry.getValue()))));
+        }
         MindBallBoard.Week week = MindBallBoard.week(byDay, LocalDate.now(ZoneId.systemDefault()));
         openTodos(ctx, t, parent, week);
         weekCard(ctx, t, parent, week);
@@ -107,6 +113,8 @@ final class MindBallPage {
         JSONObject tl = day.optJSONObject("timeline"); JSONArray segs = day.optJSONArray("segments"); JSONArray items = tl == null ? null : tl.optJSONArray("items");
         JSONObject marks = day.optJSONObject("done"); if (marks == null) marks = new JSONObject();
         LinearLayout c = t.card(parent); TextView h = t.text("今天", 15, true); h.setAccessibilityHeading(true); c.addView(h);
+        String readError = MindBall.readError(day);
+        if (!readError.isEmpty()) { c.addView(t.text(readError, 14, false)); return; }
         int events = 0, open = 0;
         if (items != null) for (int i = 0; i < items.length(); i++) { JSONObject it = items.optJSONObject(i); if (!"todo".equals(it.optString("kind"))) events++; else if (!marks.has(MindBall.todoKey(it))) open++; }
         LinearLayout figures = new LinearLayout(ctx); figures.setPadding(0, t.dp(10), 0, t.dp(4));
@@ -203,10 +211,14 @@ final class MindBallPage {
         now.setEnabled(!MindBall.busy); LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = t.dp(12); c.addView(now, lp);
     }
 
+    /** Every retained date is selectable, including a broken day outside the board's seven-day window. */
+    static List<String> recordDays(List<String> saved, String today) {
+        return MindBall.summaryDays(List.of(), saved, today);
+    }
     private static void dayChips(Context ctx, ConsoleTheme t, LinearLayout parent, List<String> days) {
         HorizontalScrollView scroll = new HorizontalScrollView(ctx); scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(ctx); row.setPadding(t.dp(2), 0, t.dp(2), t.dp(10)); scroll.addView(row);
-        for (String d : days.subList(0, Math.min(days.size(), 14))) {
+        for (String d : days) {
             boolean on = d.equals(selected); TextView chip = t.text(dayLabel(d), 13, on);
             chip.setTextColor(on ? 0xffffffff : t.ink); chip.setGravity(Gravity.CENTER); chip.setMinHeight(t.dp(36)); chip.setPadding(t.dp(14), 0, t.dp(14), 0);
             chip.setBackground(t.ripple(t.shape(on ? t.accent : t.soft, 99), 99)); chip.setFocusable(true); chip.setClickable(true); chip.setSelected(on);
@@ -234,7 +246,7 @@ final class MindBallPage {
         String summary = tl == null ? "" : tl.optString("summary"); if (!summary.isEmpty()) { TextView s = t.text(summary, 14, false); s.setTextColor(t.ink); s.setPadding(0, t.dp(6), 0, t.dp(2)); c.addView(s); }
         List<String> meta = new ArrayList<>();
         if (day.optLong("summarizedAt") > 0) meta.add("整理于 " + MindBall.clock(day.optLong("summarizedAt")) + (tl.optString("model").isEmpty() ? "" : " · " + tl.optString("model")));
-        int fresh = 0; if (segs != null) for (int i = 0; i < segs.length(); i++) if (segs.optJSONObject(i).optLong("end") > day.optLong("summarizedThrough")) fresh++;
+        int fresh = MindBall.pendingSummarySegments(day);
         if (fresh > 0 && tl != null) meta.add(fresh + " 段新录音尚未整理");
         if (tl != null && tl.optBoolean("truncated")) meta.add("回复过长，时间线可能不完整");
         if (!meta.isEmpty()) { TextView m = t.text(String.join(" · ", meta), 12, false); m.setTextColor(t.faint); m.setPadding(0, t.dp(4), 0, 0); c.addView(m); }

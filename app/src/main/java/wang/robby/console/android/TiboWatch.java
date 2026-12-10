@@ -123,10 +123,10 @@ final class TiboWatch {
             GodWidget.observe(c, "tokens/tibo/alerts", view);
             Set<String> seen = new HashSet<>(p.getStringSet("seen", Collections.emptySet()));
             List<TiboAlert> due = TiboAlert.due(alerts, seen, p.getBoolean("primed", false), p.getLong("enabledAt", now), now);
-            if (seen.size() > 400) seen.clear(); for (TiboAlert a : alerts) seen.add(a.id);
-            p.edit().putStringSet("seen", seen).putBoolean("primed", true).putLong("lastCheckAt", now).remove("lastError").commit();
+            TiboAlert.deliver(alerts, due, seen,
+                (alert, more) -> ring(c, alert, 1, false, more),
+                nextSeen -> p.edit().putStringSet("seen", nextSeen).putBoolean("primed", true).putLong("lastCheckAt", now).remove("lastError").commit());
             Log.i("GodTibo", "check ok alerts=" + alerts.size() + " due=" + due.size());
-            if (!due.isEmpty()) ring(c, due.get(0), 1, false, due.size() - 1);
         } catch (Exception e) {
             String reason = e instanceof MobileApi.ApiError ? (((MobileApi.ApiError) e).status == 401 ? "登录已失效，请重新登录" : e.getMessage()) : e instanceof java.io.IOException ? "网络暂不可用" : "暂时无法检查";
             Log.w("GodTibo", "check failed " + (e instanceof MobileApi.ApiError ? "http=" + ((MobileApi.ApiError) e).status : e.getClass().getSimpleName()));

@@ -26,6 +26,10 @@ public final class FeatureRenderer {
     private FeatureRenderer() {}
     /** Implemented by the host so overview figures can open their detail screen. */
     public interface Opener { void openFeature(String id); }
+    interface AccountEventClock {
+        ZoneId eventTimeZone();
+        void watchEventTime(View view, java.util.function.Consumer<ZoneId> update);
+    }
     private static final String UNKNOWN = "未知";
     private static final int MAX_ROWS = 100;
     /** Status rows the reader expanded (keys are hostnames or upstream ids); process memory only. */
@@ -140,12 +144,12 @@ public final class FeatureRenderer {
                     figure.setSpan(new ForegroundColorSpan(u.theme.muted), from, figure.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); }
                 u.big(figure, "在线服务 · 已知 " + number(s, "servicesKnown"));
                 FlowRow chips = new FlowRow(context, u.dp(6), u.dp(6)); chips.setPadding(0, u.dp(8), 0, 0); shell.addView(chips);
-                Object online = s.opt("servicesOnline"), known = s.opt("servicesKnown"), total = s.opt("servicesTotal");
-                if (online instanceof Number && known instanceof Number && total instanceof Number) {
-                    long down = ((Number) known).longValue() - ((Number) online).longValue(), unknown = ((Number) total).longValue() - ((Number) known).longValue();
-                    if (down <= 0 && unknown <= 0) u.pill(chips, "全部在线", u.theme.success);
-                    if (down > 0) u.pill(chips, down + " 项未在线", u.theme.danger);
-                    if (unknown > 0) u.pill(chips, unknown + " 项状态未知", u.theme.warning);
+                ServiceCounts counts = ServiceCounts.from(s.opt("servicesOnline"), s.opt("servicesKnown"), s.opt("servicesTotal"));
+                if (counts != null) {
+                    java.math.BigInteger down = counts.down, unknown = counts.unknown;
+                    if (down.signum() == 0 && unknown.signum() == 0) u.pill(chips, "全部在线", u.theme.success);
+                    if (down.signum() > 0) u.pill(chips, down + " 项未在线", u.theme.danger);
+                    if (unknown.signum() > 0) u.pill(chips, unknown + " 项状态未知", u.theme.warning);
                 } else u.pill(chips, "服务状态未知", u.theme.faint);
                 String[] fresh = u.fresh(p, 600); u.pill(chips, fresh[0], fresh[1].equals("ok") ? u.theme.success : fresh[1].equals("warn") ? u.theme.warning : u.theme.faint);
                 break; }
@@ -177,7 +181,7 @@ public final class FeatureRenderer {
                     String priority = TokensModel.widgetPriority(a);
                     if (priority == null && cat != null) priority = TokensModel.widgetPriority(cat);
                     if ("hidden".equals(priority) || (priority == null && TokensModel.isUnsubscribed(a, cat))) continue;
-                    String st = a.optString("status"); shown++;
+                    String st = TokensModel.boardStatus(a, now); shown++;
                     String title = TokensModel.productName(a, cat); rowsShown.add(new String[]{a.optString("id"), title});
                     List<TokensModel.Period> periods = TokensModel.boardWindows(a);
                     Double min = null; for (TokensModel.Period pd : periods) { Double pc = TokensModel.remaining(pd.window); if (pc != null && (min == null || pc < min)) min = pc; }
@@ -189,12 +193,13 @@ public final class FeatureRenderer {
                     TextView name = u.text(title, 14, false); name.setTextColor(u.theme.ink); name.setPadding(u.dp(8), 0, 0, 0); name.setSingleLine(true); name.setEllipsize(android.text.TextUtils.TruncateAt.END); r.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
                     // Claude counts its 5-hour and weekly resets down on the small line instead.
                     String cd = fresh && !"claude".equals(a.opt("product")) ? TokensModel.countdown(reset, now) : null; if (cd != null) r.addView(u.text(cd, 11, false));
-                    if (min == null) { TextView val = u.text(TokensModel.status(st), 14, true); val.setPadding(u.dp(10), 0, 0, 0); r.addView(val); }
+                    if (min == null) { TextView val = u.text(TokensModel.status(st), 14, true); if (TokensModel.isCollectionPaused(a)) val.setTextColor(u.theme.muted); val.setPadding(u.dp(10), 0, 0, 0); r.addView(val); }
                     else for (int i = 0; i < periods.size(); i++) { TokensModel.Period pd = periods.get(i); Double pc = TokensModel.remaining(pd.window); if (pc == null) continue;
                         String prefix = (!fresh && i == 0 ? "上次 " : "") + (pd.label == null ? "" : pd.label);
                         if (!prefix.isEmpty()) { TextView l = u.text(prefix, 11, false); l.setPadding(u.dp(10), 0, u.dp(3), 0); r.addView(l); }
-                        TextView val = u.text(whole.format(pc) + "%", 14, true); if (prefix.isEmpty()) val.setPadding(u.dp(10), 0, 0, 0); r.addView(val); }
+                        TextView val = u.text(whole.format(pc) + "%", 14, true); if (TokensModel.isCollectionPaused(a)) val.setTextColor(u.theme.muted); if (prefix.isEmpty()) val.setPadding(u.dp(10), 0, 0, 0); r.addView(val); }
                     shell.addView(r);
+                    if (TokensModel.isCollectionPaused(a) && min != null) { TextView state = u.text("已关闭采集", 11, false); state.setTextColor(u.theme.muted); state.setPadding(u.dp(15), u.dp(2), 0, 0); shell.addView(state); }
                     // A ten-cell meter per window under the name, one cell per 10%; Claude labels its 5-hour and weekly rows.
                     // Labels share the widest one's width so both rows' cells line up at any font size.
                     float labelW = 0; if (periods.size() > 1) for (TokensModel.Period pd : periods) if (pd.label != null) labelW = Math.max(labelW, u.text(pd.label, 11, false).getPaint().measureText(pd.label));
@@ -302,7 +307,7 @@ public final class FeatureRenderer {
     }
     /**
      * Answer first: one hero sentence about service health, two figures that open their detail screen,
-     * then reminders. Counts are only derived when all three numbers are present; otherwise it says 未知.
+     * then reminders. Counts are only derived from consistent nonnegative integer counts; otherwise it says 未知.
      */
     /**
      * 总览 in one card: the three figures side by side (each opens its detail), then service health, snapshot time and
@@ -321,12 +326,12 @@ public final class FeatureRenderer {
         u.figure(band, "云实例", number(s, "infrastructureInstances"), "基础设施", "infrastructure", wide);
         u.figure(band, "域名资产", number(s, "domainAssets"), "已登记", "domains", wide);
         FlowRow chips = new FlowRow(u.context, u.dp(6), u.dp(6)); chips.setPadding(u.dp(6), u.dp(10), u.dp(6), 0); c.addView(chips);
-        Object online = s.opt("servicesOnline"), known = s.opt("servicesKnown"), total = s.opt("servicesTotal");
-        if (online instanceof Number && known instanceof Number && total instanceof Number) {
-            long down = ((Number) known).longValue() - ((Number) online).longValue(), unknown = ((Number) total).longValue() - ((Number) known).longValue();
-            if (down <= 0 && unknown <= 0) u.pill(chips, "全部在线", u.theme.success);
-            if (down > 0) u.pill(chips, down + " 项未在线", u.theme.danger);
-            if (unknown > 0) u.pill(chips, unknown + " 项状态未知", u.theme.warning);
+        ServiceCounts counts = ServiceCounts.from(s.opt("servicesOnline"), s.opt("servicesKnown"), s.opt("servicesTotal"));
+        if (counts != null) {
+            java.math.BigInteger down = counts.down, unknown = counts.unknown;
+            if (down.signum() == 0 && unknown.signum() == 0) u.pill(chips, "全部在线", u.theme.success);
+            if (down.signum() > 0) u.pill(chips, down + " 项未在线", u.theme.danger);
+            if (unknown.signum() > 0) u.pill(chips, unknown + " 项状态未知", u.theme.warning);
         } else u.pill(chips, "服务状态未知", u.theme.faint);
         JSONArray notices = arr(p, "notices");
         u.pill(chips, notices.length() == 0 ? "暂无提醒" : notices.length() + " 条提醒", notices.length() == 0 ? u.theme.success : u.theme.warning);
@@ -452,7 +457,7 @@ public final class FeatureRenderer {
         }
         empty(u, p, "sites", "暂无统计站点");
     }
-    /** Mirrors the OpenAI web page: period figures, the daily token trend, the 7-day insight block, then models. */
+    /** Period figures, daily tokens, 7-day insights, then model and sanitized project usage. */
     private static void openai(UI u, JSONObject p) {
         JSONObject totals = obj(p, "totals"), cost = obj(obj(p, "costStatus"), "total"), ins = obj(p, "insights");
         String days = number(p, "periodDays");
@@ -480,6 +485,10 @@ public final class FeatureRenderer {
         LinearLayout g = u.list("模型用量");
         for (JSONObject n : rows(p, "models")) u.item(g, s(n, "label"), unit(n, "requests", " 次请求"), "输入 " + number(n, "inputTokens") + " / 输出 " + number(n, "outputTokens"));
         empty(u, p, "models", "暂无模型用量");
+        OpenAIUsageProjection usage = OpenAIUsageProjection.from(p);
+        g = u.list("项目用量排行");
+        for (OpenAIUsageProjection.Project project : usage.projects) u.item(g, project.label, project.usage(), project.summary());
+        if (usage.projects.isEmpty()) u.note(g, OpenAIUsageProjection.NONE);
         // apiKeys and raw identifiers are deliberately never rendered.
     }
     /** "12,345 · 上升 18%" for one 7-day insight; unavailable comparisons say so instead of showing zero. */
@@ -532,6 +541,10 @@ public final class FeatureRenderer {
                 MarketChange.append(meta, "涨跌", n, "changePct", u.theme); MarketChange.append(meta, "今年以来", n, "ytdPct", u.theme);
                 if (n.has("updatedAt")) { if (meta.length() > 0) meta.append(" · "); meta.append("行情 ").append(date(n, "updatedAt")); }
                 u.item(g, s(n, "label"), number(n, "price") + (n.has("currency") ? " " + s(n, "currency") : ""), meta); } }
+        MarketHistoryProjection history = MarketHistoryProjection.from(p);
+        LinearLayout trend = u.card("近 7 日走势");
+        if (!history.status.isEmpty()) u.note(trend, history.status);
+        for (MarketHistoryProjection.Series series : history.series) u.marketTrend(trend, series);
         for (JSONObject group : rows(p, "aiUpstream")) { LinearLayout c = u.card(s(group, "name")); for (JSONObject n : rows(group, "companies"))
             u.row(c, s(n, "name"), Boolean.TRUE.equals(n.opt("quoteAvailable")) ? number(n, "price") + " " + s(n, "currency") : "暂无报价"); }
         u.explain(s(obj(p, "disclaimer"), "text"));
@@ -559,11 +572,21 @@ public final class FeatureRenderer {
         LinearLayout g = u.list("剪贴内容"); int i = 0;
         // Each row opens to its masked body; the text is read for that one item only when 显示内容 is tapped.
         for (JSONObject n : rows(p, "items")) { String id = n.optString("id", "");
-            u.expand(g, "剪贴内容 " + (++i), flag(n, "isPublic", "公开", "私密"), join("创建 " + date(n, "createdAt"), "到期 " + date(n, "expiresAt")),
-                "clipboard|" + id, body -> {
-                    ClipboardReveal.fill(u.context, u.theme, body, id);
-                    ClipboardActions.fillItemControls(u.context, u.theme, body, n);
-                }); }
+            String title = "剪贴内容 " + (++i), scope = flag(n, "isPublic", "公开", "私密");
+            AccountEventClock clock = u.context instanceof AccountEventClock ? (AccountEventClock)u.context : null;
+            java.util.function.Function<ZoneId,String> metadata = zone ->
+                    join("创建 " + date(n,"createdAt",zone), "到期 " + date(n,"expiresAt",zone));
+            u.expand(g, title, scope, metadata.apply(clock == null ? ZoneId.systemDefault() : clock.eventTimeZone()),
+                    "clipboard|" + id, body -> {
+                        ClipboardReveal.fill(u.context, u.theme, body, id);
+                        ClipboardActions.fillItemControls(u.context, u.theme, body, n);
+                    }, (head,label) -> {
+                        if (clock != null) clock.watchEventTime(head, zone -> {
+                            String next = metadata.apply(zone);
+                            label.setText(next); head.setContentDescription(title + "，" + scope + "，" + next);
+                        });
+                    });
+        }
         empty(u, p, "items", "暂无剪贴内容");
         u.explain("列表只含元数据；点开一条再点「显示内容」才读取这一条正文，60 秒后自动隐藏，不保存在手机上。");
     }
@@ -597,9 +620,12 @@ public final class FeatureRenderer {
         int total = 0, custom = 0; for (JSONObject n : rows(p, "cards")) { total++; if (Boolean.TRUE.equals(n.opt("customized"))) custom++; }
         u.metrics(u.card("卡片概览"), "卡片", String.valueOf(total), "自定义", String.valueOf(custom), "默认", String.valueOf(total - custom));
         LinearLayout g = u.list("卡片");
-        for (JSONObject n : rows(p, "cards")) u.item(g, s(n, "title"), flag(n, "customized", "自定义", "默认"), join(s(n, "description"), "更新 " + date(n, "updatedAt")));
+        for (JSONObject n : rows(p, "cards")) {
+            u.item(g, s(n, "title"), flag(n, "customized", "自定义", "默认"), join(s(n, "description"), "更新 " + date(n, "updatedAt")));
+            WechatPages.cardActions(u.context, (LinearLayout) g.getChildAt(g.getChildCount() - 1), n, s(n, "title"));
+        }
         empty(u, p, "cards", "暂无卡片");
-        u.explain("编辑、二维码和分享仍在网页管理端。");
+        u.explain("修改标题和描述请到网页管理端。");
     }
     /** Mirrors the 博客转公众号 web page: the account figures first, then created drafts and published articles. */
     private static void publishing(UI u, JSONObject p) {
@@ -860,6 +886,7 @@ public final class FeatureRenderer {
         top.addView(who, new LinearLayout.LayoutParams(0, -2, 1));
         String headline = TokensModel.headline(a, now);
         TextView value = u.text(headline, headline.endsWith("%") ? 24 : 16, true); value.setTextColor(tint); value.setPadding(u.dp(10), 0, 0, 0); top.addView(value); c.addView(top);
+        if (TokensModel.isCollectionPaused(a)) { TextView last = u.text(TokensModel.lastReadingLine(a, zone), 12, false); last.setTextColor(u.theme.muted); last.setPadding(0, u.dp(6), 0, 0); c.addView(last); }
         LinearLayout meta = new LinearLayout(u.context); meta.setPadding(0, u.dp(6), 0, 0);
         TextView price = u.text(TokensModel.monthly(a), 13, false); price.setTextColor(u.theme.muted); meta.addView(price, new LinearLayout.LayoutParams(0, -2, 1));
         TextView plan = u.text(sharedPlan != null ? sharedPlan : TokensModel.plan(a), 13, false); plan.setTextColor(u.theme.muted); meta.addView(plan); c.addView(meta);
@@ -869,12 +896,12 @@ public final class FeatureRenderer {
             for (String[] block : blocks) {
                 LinearLayout col = new LinearLayout(u.context); col.setOrientation(LinearLayout.VERTICAL);
                 TextView l = u.text(block[0], 11, false); l.setTextColor(u.theme.faint); col.addView(l);
-                TextView v = u.text(block[1], 16, true); v.setTextColor(u.theme.ink); col.addView(v); b.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+                TextView v = u.text(block[1], 16, true); v.setTextColor(TokensModel.isCollectionPaused(a) ? u.theme.muted : u.theme.ink); col.addView(v); b.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
             }
             c.addView(b);
         }
         // An official Tibo announcement takes the pace badge's place on Codex tiles, counting down as on the web.
-        TiboChallenge.Post signal = "codex".equals(a.optString("product")) && tibo != null && ("scheduled".equals(tibo.optString("state")) || "announced".equals(tibo.optString("state"))) ? new TiboChallenge.Post(tibo) : null;
+        TiboChallenge.Post signal = !TokensModel.isCollectionPaused(a) && "codex".equals(a.optString("product")) && tibo != null && ("scheduled".equals(tibo.optString("state")) || "announced".equals(tibo.optString("state"))) ? new TiboChallenge.Post(tibo) : null;
         String pace = TokensModel.pace(a, now);
         if (signal != null && signal.url != null) { LinearLayout row = new LinearLayout(u.context); row.setPadding(0, u.dp(10), 0, 0); u.pill(row, signal.cards() ? "Tibo 重置卡发放倒计时" : "Tibo 额度重置倒计时", u.theme.danger);
             TextView count = u.text("", 13, true); count.setTextColor(u.theme.danger); count.setPadding(u.dp(8), 0, 0, 0); row.setGravity(Gravity.CENTER_VERTICAL); row.addView(count);
@@ -882,9 +909,9 @@ public final class FeatureRenderer {
         else if (pace != null) { LinearLayout row = new LinearLayout(u.context); row.setPadding(0, u.dp(10), 0, 0); u.pill(row, pace, "即将重置".equals(pace) ? u.theme.danger : u.theme.warning); c.addView(row); }
         String eta = TokenForecast.summaryLine(a, zone, now);
         if (eta != null) { TextView et = u.text(eta, 12, false); et.setTextColor(eta.contains("早于重置") ? u.theme.warning : u.theme.muted); et.setPadding(0, u.dp(6), 0, 0); c.addView(et); }
-        tokenTrend(u, c, a, fresh, tint);
+        if (!TokensModel.isCollectionPaused(a)) tokenTrend(u, c, a, fresh, tint);
         for (String line : TokensModel.resetLines(a, zone, now)) { TextView t = u.text(line, 12, false); t.setTextColor(u.theme.muted); t.setPadding(0, u.dp(4), 0, 0); c.addView(t); }
-        TokensModel.Cards cards = TokensModel.cards(a, zone, now);
+        TokensModel.Cards cards = TokensModel.isCollectionPaused(a) ? null : TokensModel.cards(a, zone, now);
         if (cards != null) {
             View divider = new View(u.context); divider.setBackgroundColor(u.theme.line); LinearLayout.LayoutParams d = new LinearLayout.LayoutParams(-1, Math.max(1, u.dp(.5f))); d.topMargin = u.dp(12); c.addView(divider, d);
             TextView h = u.text(cards.heading, 14, true); h.setTextColor(u.theme.ink); h.setPadding(0, u.dp(10), 0, u.dp(2)); c.addView(h);
@@ -902,15 +929,22 @@ public final class FeatureRenderer {
     /** 近 1 小时 curve: Claude's is its 5-hour balance; points accounts draw points on their own scale. */
     private static void tokenTrend(UI u, LinearLayout c, JSONObject a, boolean fresh, int tint) {
         JSONObject trend = a.optJSONObject("usageTrend"); if (trend == null) return;
-        JSONArray points = trend.optJSONArray("balancePoints"); int n = points == null ? 0 : points.length(), count = 0;
-        boolean percentMetric = !"points".equals(trend.optString("metric")); double latest = Double.NaN; double[] values = new double[n];
-        for (int i = 0; i < n; i++) { JSONObject pt = points.optJSONObject(i); Object v = pt == null ? null : pt.opt("remaining"); values[i] = v instanceof Number ? ((Number) v).doubleValue() : Double.NaN; if (!Double.isNaN(values[i])) { latest = values[i]; count++; } }
+        TokenTrendSamples samples = tokenTrendSamples(trend.optJSONArray("balancePoints"));
+        int count = samples.validCount;
+        boolean percentMetric = !"points".equals(trend.optString("metric")); double latest = samples.latest;
         LinearLayout head = new LinearLayout(u.context); head.setPadding(0, u.dp(12), 0, 0);
         TextView label = u.text("近 1 小时 " + ("claude".equals(a.optString("product")) ? "5小时" : "额度"), 12, false); label.setTextColor(u.theme.muted); head.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
         String right = count >= 2 ? "剩余" + TokensModel.number(latest) + (percentMetric ? "%" : " 点") : "collecting".equals(trend.optString("status")) ? "采集中" : "暂无曲线";
         TextView r = u.text(right, 12, true); r.setTextColor(fresh ? tint : u.theme.muted); head.addView(r); c.addView(head);
-        if (count >= 2) { MiniLine line = new MiniLine(u.context, values, percentMetric, fresh ? tint : u.theme.faint, u.theme.line, "近 1 小时剩余曲线，" + right);
+        if (count >= 2) { MiniLine line = new MiniLine(u.context, samples, percentMetric, fresh ? tint : u.theme.faint, u.theme.line, "近 1 小时剩余曲线，" + right);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, u.dp(36)); lp.topMargin = u.dp(4); c.addView(line, lp); }
+    }
+    static TokenTrendSamples tokenTrendSamples(JSONArray points) {
+        return TokenTrendSamples.from(points == null ? 0 : points.length(), i -> {
+            JSONObject point = points.optJSONObject(i);
+            Object value = point == null ? null : point.opt("remaining");
+            return value instanceof Number ? ((Number) value).doubleValue() : Double.NaN;
+        });
     }
     /** How old a snapshot is by its generatedAt, the same clock as the 快照 pill; unknown counts as old. */
     static long ageMillis(JSONObject p) {
@@ -1003,9 +1037,10 @@ public final class FeatureRenderer {
     private static String flag(JSONObject p, String key, String yes, String no) {
         Object v = p.opt(key); return v instanceof Boolean ? ((Boolean) v ? yes : no) : UNKNOWN;
     }
-    private static String date(JSONObject p, String key) {
+    private static String date(JSONObject p, String key) { return date(p, key, ZoneId.systemDefault()); }
+    static String date(JSONObject p, String key, ZoneId zone) {
         Object v = p.opt(key); if (!(v instanceof String)) return UNKNOWN;
-        try { return DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.SIMPLIFIED_CHINESE).withZone(ZoneId.systemDefault()).format(Instant.parse((String) v)); }
+        try { return DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.SIMPLIFIED_CHINESE).withZone(zone).format(Instant.parse((String) v)); }
         catch (RuntimeException e) { return UNKNOWN; }
     }
     private static String source(JSONObject p) {
@@ -1117,11 +1152,15 @@ public final class FeatureRenderer {
         }
         /** A row like {@link #item} whose expanded body is built by {@code fill}: sections of key/value rows or plain text. */
         void expand(LinearLayout group,String title,String trailing,String meta,String key,java.util.function.Consumer<LinearLayout> fill){
+            expand(group,title,trailing,meta,key,fill,null);
+        }
+        void expand(LinearLayout group,String title,String trailing,String meta,String key,java.util.function.Consumer<LinearLayout> fill,
+                    java.util.function.BiConsumer<View,TextView> bindMetadata){
             if(group.getChildCount()>0){View d=new View(context);d.setBackgroundColor(border);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(.5f));lp.setMargins(dp(14),0,dp(12),0);group.addView(d,lp);}
             LinearLayout box=new LinearLayout(context);box.setOrientation(LinearLayout.VERTICAL);
             LinearLayout head=new LinearLayout(context);head.setGravity(Gravity.CENTER_VERTICAL);head.setPadding(dp(14),dp(9),dp(10),dp(9));head.setMinimumHeight(dp(48));
             LinearLayout texts=new LinearLayout(context);texts.setOrientation(LinearLayout.VERTICAL);TextView t=text(title,15,false);t.setTextColor(theme.ink);texts.addView(t);
-            if(meta!=null&&!meta.isEmpty()){TextView m=text(meta,12,false);m.setPadding(0,dp(2),0,0);texts.addView(m);}
+            if(meta!=null&&!meta.isEmpty()){TextView m=text(meta,12,false);m.setPadding(0,dp(2),0,0);texts.addView(m);if(bindMetadata!=null)bindMetadata.accept(head,m);}
             head.addView(texts,new LinearLayout.LayoutParams(0,-2,1));
             int tone=theme.status(trailing);
             if(trailing!=null&&!trailing.isEmpty()){LinearLayout right=new LinearLayout(context);right.setGravity(Gravity.CENTER_VERTICAL);right.setPadding(dp(10),0,0,0);
@@ -1169,6 +1208,18 @@ public final class FeatureRenderer {
             LinearLayout axis=new LinearLayout(context);TextView a=text(first,11,false);a.setTextColor(theme.faint);axis.addView(a,new LinearLayout.LayoutParams(0,-2,1));
             TextView m=text("最高 "+f.format(peak),11,false);m.setTextColor(theme.faint);m.setGravity(Gravity.CENTER);axis.addView(m,new LinearLayout.LayoutParams(0,-2,1));
             TextView b=text(last,11,false);b.setTextColor(theme.faint);b.setGravity(Gravity.END);axis.addView(b,new LinearLayout.LayoutParams(0,-2,1));axis.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);c.addView(axis);
+        }
+        void marketTrend(LinearLayout c,MarketHistoryProjection.Series series){
+            subhead(c,series.label);
+            TextView summary=text(series.description,12,false);summary.setTextColor(series.warning?theme.warning:theme.muted);c.addView(summary);
+            if(!series.drawable)return;
+            MiniSparkline line=new MiniSparkline(context,series.values,theme.accent,theme.line,series.label+"，"+series.description);
+            // The chart owns the spoken summary; the visible text is repeated only for sighted readers.
+            summary.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(56));lp.topMargin=dp(4);c.addView(line,lp);
+            LinearLayout axis=new LinearLayout(context);TextView first=text(series.startLabel,11,false);first.setTextColor(theme.faint);axis.addView(first,new LinearLayout.LayoutParams(0,-2,1));
+            TextView last=text(series.endLabel,11,false);last.setTextColor(theme.faint);last.setGravity(Gravity.END);axis.addView(last,new LinearLayout.LayoutParams(0,-2,1));
+            axis.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);c.addView(axis);
         }
         /** Large figure with a one-line caption under it, for 看板 cards. */
         void big(CharSequence value,String caption){TextView v=text("",24,true);v.setText(value);v.setPadding(0,dp(8),0,0);root.addView(v);TextView c=text(caption,12,false);c.setPadding(0,dp(1),0,0);root.addView(c);}

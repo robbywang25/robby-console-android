@@ -6,6 +6,77 @@ import org.junit.Test;
 /** Token 额度 must never call an unknown or stale quota healthy, and must only warn about real waste. */
 public final class TokensModelTest {
     private static final long H = 3600_000L, NOW = 1_800_000_000_000L;
+    @Test public void stoppedCollectionOverridesFreshProviderReadingsAndWarnings() throws Exception {
+        org.json.JSONObject a = codexTile().put("collection", new org.json.JSONObject().put("enabled", false));
+        a.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 60)
+                .put("startsAt", iso(T - 6 * 24 * H - 12 * H)).put("resetsAt", iso(T + 12 * H));
+        assertTrue(TokensModel.isCollectionPaused(a));
+        assertEquals("collection_paused", TokensModel.boardStatus(a, T));
+        assertEquals("collection_paused", TokensModel.effectiveStatus(a, T));
+        assertEquals("已关闭采集", TokensModel.status(TokensModel.boardStatus(a, T)));
+        assertEquals("已关闭采集", TokensModel.headline(a, T));
+        assertEquals("上次读数：2026/10/17 09:59", TokensModel.boardExtras(a, true, T, SHANGHAI));
+        assertEquals("上次 Points", TokensModel.balances(a, T).get(0)[0]);
+        assertEquals("上次重置卡", TokensModel.balances(a, T).get(1)[0]);
+        assertNull("no waste reminder from a stopped reading", TokensModel.pace(a, T));
+        assertNull("no depletion prediction from a stopped reading", TokenForecast.summaryLine(a, SHANGHAI, T));
+        assertTrue(TokensModel.resetLines(a, SHANGHAI, T).isEmpty());
+        assertFalse("explicit calendar eligibility cannot revive stopped reset reminders",
+                TokensModel.calendarEligible(a.put("calendarEligible", true), null));
+        assertTrue(QuotaCalendar.build(java.util.List.of(a), SHANGHAI, T).events.isEmpty());
+        a.put("product", "claude").put("status", "needs_auth");
+        a.getJSONArray("windows").getJSONObject(0).put("id", "five_hour");
+        assertEquals("collection_paused", TokensModel.boardStatus(a, T));
+        assertEquals("已关闭采集", TokensModel.headline(a, T));
+        assertTrue(TokensModel.balances(a, T).get(0)[1].startsWith("上次 "));
+    }
+    @Test public void onlyLiteralFalseStopsCollectionAndMissingFieldKeepsLegacyDisplay() throws Exception {
+        org.json.JSONObject a = codexTile();
+        for (Object collection : new Object[]{org.json.JSONObject.NULL, new org.json.JSONObject(),
+                new org.json.JSONObject().put("enabled", true), new org.json.JSONObject().put("enabled", "false"),
+                new org.json.JSONObject().put("enabled", 0)}) {
+            a.put("collection", collection);
+            assertFalse(TokensModel.isCollectionPaused(a));
+            assertEquals("connected", TokensModel.boardStatus(a, T));
+            assertEquals("13%", TokensModel.headline(a, T));
+        }
+        a.remove("collection");
+        assertFalse(TokensModel.isCollectionPaused(a));
+        assertEquals("13%", TokensModel.headline(a, T));
+        a.put("collection", new org.json.JSONObject().put("enabled", false));
+        a.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 0);
+        org.json.JSONObject b = codexTile().put("id", "codex-2");
+        assertEquals("fixed account order ignores a stopped zero balance", java.util.List.of(a, b),
+                TokenAccountOrder.ordered(java.util.List.of(b, a)));
+        a.getJSONObject("collection").put("enabled", true);
+        assertEquals("connected", TokensModel.effectiveStatus(a, T));
+        assertEquals("0%", TokensModel.headline(a, T));
+    }
+    @Test public void stoppedReadingTimeUsesSourceThenSuccessAndNeverStopOrCheckTime() throws Exception {
+        org.json.JSONObject a = codexTile().put("sourceCollectedAt", "2026-10-16T23:30:00Z")
+                .put("checkedAt", iso(T)).put("collection", new org.json.JSONObject().put("enabled", false).put("changedAt", iso(T)));
+        assertEquals("上次读数：2026/10/17 07:30", TokensModel.lastReadingLine(a, SHANGHAI));
+        assertEquals("上次读数：2026/10/16 23:30", TokensModel.lastReadingLine(a, java.time.ZoneId.of("UTC")));
+        a.put("sourceCollectedAt", "invalid");
+        assertEquals("上次读数：2026/10/17 09:59", TokensModel.lastReadingLine(a, SHANGHAI));
+        a.remove("lastSuccessAt");
+        assertEquals("上次读数：未提供", TokensModel.lastReadingLine(a, SHANGHAI));
+        a.remove("windows");
+        assertEquals("已关闭采集", TokensModel.headline(a, T));
+    }
+    @Test public void stoppedCollectionDoesNotSendLowQuotaOrExpiringCardNotices() throws Exception {
+        org.json.JSONObject a = codexTile().put("collection", new org.json.JSONObject().put("enabled", false));
+        a.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 1);
+        a.getJSONObject("resetCredits").getJSONArray("cards").getJSONObject(0).put("id", "card-1").put("expiresAt", iso(T + H));
+        org.json.JSONObject payload = new org.json.JSONObject().put("accounts", new org.json.JSONArray().put(a));
+        Notices.Settings settings = new Notices.Settings(new java.util.HashSet<>(Notices.KINDS), 30, 10);
+        Notices.State state = new Notices.State(null);
+        assertTrue(Notices.quotas(payload, state, settings, T, SHANGHAI).isEmpty());
+        a.getJSONObject("collection").put("enabled", true);
+        java.util.List<Notices.Notice> resumed = Notices.quotas(payload, state, settings, T, SHANGHAI);
+        assertTrue(resumed.stream().anyMatch(n -> Notices.LOW.equals(n.kind)));
+        assertTrue(resumed.stream().anyMatch(n -> Notices.CARD.equals(n.kind)));
+    }
     @Test public void statusAndReasonsMatchTheWebAndIos() {
         assertEquals("已更新", TokensModel.status("connected"));
         assertEquals("待更新", TokensModel.status("stale"));
@@ -62,24 +133,158 @@ public final class TokensModelTest {
                 .put("resetCredits", new org.json.JSONObject().put("available", 2).put("applicable", 1).put("cards", new org.json.JSONArray()
                         .put(new org.json.JSONObject().put("status", "available").put("expiresAt", "2026-10-20T04:00:00Z"))
                         .put(new org.json.JSONObject().put("status", "redeemed").put("expiresAt", "2026-10-18T04:00:00Z"))));
-        assertEquals("Points 1,250 · 重置卡 2 张 · 最近 10月20日到期", TokensModel.boardExtras(codex, true, now, zone));
+        assertEquals("使用路径待确认 · Points 1,250 · 重置卡 2 张 · 最近 10月20日到期", TokensModel.boardExtras(codex, true, now, zone));
         assertEquals("上次 Points 1,250 · 重置卡 2 张 · 最近 10月20日到期", TokensModel.boardExtras(codex, false, now, zone));
-        codex.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 0);
-        assertTrue(TokensModel.boardExtras(codex, true, now, zone).startsWith("正在用 Points 1,250"));
-        codex.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 40);
-        codex.put("usageRoute", new org.json.JSONObject().put("defaultAllowed", false));
-        assertTrue("default quota not allowed", TokensModel.usesPoints(codex));
         org.json.JSONObject plain = new org.json.JSONObject().put("product", "codex").put("resetCredits", new org.json.JSONObject().put("available", 0).put("cards", new org.json.JSONArray()));
-        assertEquals("重置卡 0 张", TokensModel.boardExtras(plain, true, now, zone));
-        assertNull("nothing to add", TokensModel.boardExtras(new org.json.JSONObject().put("product", "codex"), true, now, zone));
+        assertEquals("使用路径待确认 · 重置卡 0 张", TokensModel.boardExtras(plain, true, now, zone));
+        assertEquals("使用路径待确认", TokensModel.boardExtras(new org.json.JSONObject().put("product", "codex"), true, now, zone));
         assertNull("only Codex gets the line", TokensModel.boardExtras(new org.json.JSONObject().put("product", "claude").put("credits", new org.json.JSONObject().put("remaining", 5).put("unlimited", false)), true, now, zone));
+    }
+    private static String codexBoard(org.json.JSONObject a, long now) {
+        boolean fresh = "connected".equals(TokensModel.boardStatus(a, now));
+        return TokensModel.boardExtras(a, fresh, now, SHANGHAI);
+    }
+    @Test public void codexBoardReadsExplicitPermissionsSeparatelyFromBalances() throws Exception {
+        org.json.JSONObject a = codexTile().put("sourceCollectedAt", iso(T));
+        a.remove("resetCredits");
+        a.getJSONObject("credits").put("remaining", 0);
+        a.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 0);
+        for (String[] row : new String[][] {
+            {"{}", "使用路径待确认"},
+            {"{pointsAllowed:true,reserveAllowed:true}", "使用路径待确认"},
+            {"{defaultAllowed:true,pointsAllowed:true}", "套餐可用"},
+            {"{defaultAllowed:false}", "使用路径待确认"},
+            {"{defaultAllowed:false,pointsAllowed:'true'}", "使用路径待确认"},
+            {"{defaultAllowed:false,pointsAllowed:true,reserveAllowed:true}", "预计使用 Points"},
+            {"{defaultAllowed:false,pointsAllowed:false,reserveAllowed:true}", "套餐和 Points 均不可用"},
+            {"{defaultAllowed:false,pointsAllowed:false,reserveAllowed:false}", "无可用路径"},
+            {"{defaultAllowed:false,pointsAllowed:false,reserveAllowed:null}", "使用路径待确认"}
+        }) {
+            a.put("usageRoute", new org.json.JSONObject(row[0]));
+            assertEquals(row[0], row[1] + " · Points 0", codexBoard(a, T));
+        }
+        a.put("usageRoute", new org.json.JSONObject("{defaultAllowed:false,pointsAllowed:true}"));
+        a.getJSONArray("windows").getJSONObject(0).put("remainingPercent", 40);
+        a.put("credits", org.json.JSONObject.NULL);
+        assertEquals("预计使用 Points", codexBoard(a, T));
+        a.put("credits", new org.json.JSONObject("{remaining:null,unlimited:true}"));
+        assertEquals("预计使用 Points · Points 不限量", codexBoard(a, T));
+    }
+    @Test public void expiredCodexSourceKeepsTheLastBalanceAndHidesItsRoute() throws Exception {
+        org.json.JSONObject a = codexTile().put("usageRoute", new org.json.JSONObject("{defaultAllowed:false,pointsAllowed:true}"));
+        a.remove("resetCredits");
+        a.getJSONObject("credits").put("remaining", 15);
+        for (Object source : new Object[]{org.json.JSONObject.NULL, iso(T - 120_001), iso(T + 60_001)}) {
+            a.put("sourceCollectedAt", source);
+            assertEquals("上次 Points 15", codexBoard(a, T));
+            assertEquals(source, a.get("sourceCollectedAt"));
+        }
+        a.put("sourceCollectedAt", iso(T)).put("lastSuccessAt", iso(T - 120_001));
+        assertEquals("上次 Points 15", codexBoard(a, T));
+        a.put("lastSuccessAt", iso(T)).put("status", "stale");
+        assertEquals("上次 Points 15", codexBoard(a, T));
+        a.put("status", "connected");
+        a.getJSONArray("windows").put(window("reserve", "Reserve", 0, "reserve").put("resetsAt", iso(T)));
+        assertEquals("预计使用 Points · Points 15", codexBoard(a, T));
+        a.getJSONArray("windows").getJSONObject(0).put("resetsAt", iso(T));
+        assertEquals("上次 Points 15", codexBoard(a, T));
+    }
+    @Test public void codexBoardCoversAllowedDeniedUnknownExpiredAndZeroReadings() throws Exception {
+        org.json.JSONObject a = codexTile().put("sourceCollectedAt", iso(T));
+        a.remove("resetCredits");
+        a.getJSONObject("credits").put("remaining", 1250);
+        a.put("usageRoute", new org.json.JSONObject("{defaultAllowed:true,pointsAllowed:false}"));
+        assertEquals("connected", TokensModel.boardStatus(a, T));
+        assertEquals("套餐可用 · Points 1,250", codexBoard(a, T));
+        a.put("usageRoute", new org.json.JSONObject("{defaultAllowed:false,pointsAllowed:false,reserveAllowed:false}"));
+        assertEquals("a positive balance never permits Points", "无可用路径 · Points 1,250", codexBoard(a, T));
+        a.put("usageRoute", new org.json.JSONObject("{defaultAllowed:null,pointsAllowed:null,reserveAllowed:null}"));
+        for (Object unknown : new Object[]{org.json.JSONObject.NULL, "0", "unknown"}) {
+            a.getJSONObject("credits").put("remaining", unknown);
+            assertEquals("unknown balances are never coerced to zero", "使用路径待确认", codexBoard(a, T));
+        }
+        a.remove("credits");
+        assertEquals("missing balances are also unknown", "使用路径待确认", codexBoard(a, T));
+        a.put("usageRoute", new org.json.JSONObject("{defaultAllowed:false,pointsAllowed:true}"))
+                .put("credits", new org.json.JSONObject("{remaining:1250,unlimited:false}"));
+        assertEquals("expected route is separate from actual billing", "预计使用 Points · Points 1,250", codexBoard(a, T));
+        String before = a.toString();
+        assertEquals("stale", TokensModel.boardStatus(a, T + 120_001));
+        assertEquals("上次 Points 1,250", codexBoard(a, T + 120_001));
+        assertEquals("rendering must retain the original reading", before, a.toString());
+        a.getJSONObject("credits").put("remaining", 0);
+        assertEquals("a real zero remains visible without deciding permission", "预计使用 Points · Points 0", codexBoard(a, T));
+        a.getJSONObject("credits").put("remaining", org.json.JSONObject.NULL);
+        assertNull("an expired unknown balance never becomes zero or available", codexBoard(a, T + 120_001));
+    }
+    @Test public void codexBoardFreshnessBoundaryAgesSourceAndNeverTrustsMalformedDates() throws Exception {
+        org.json.JSONObject a = codexTile().put("lastSuccessAt", iso(T))
+                .put("usageRoute", new org.json.JSONObject("{defaultAllowed:true}"));
+        a.remove("credits"); a.remove("resetCredits");
+        a.put("sourceCollectedAt", iso(T - 120_000));
+        assertEquals("connected", TokensModel.boardStatus(a, T));
+        assertEquals("套餐可用", codexBoard(a, T));
+        assertEquals("stale", TokensModel.boardStatus(a, T + 1));
+        assertNull(codexBoard(a, T + 1));
+        for (Object date : new Object[]{org.json.JSONObject.NULL, "", "not-a-date", T, iso(T + 60_001)}) {
+            a.put("sourceCollectedAt", date);
+            assertEquals("unverified source date " + date, "stale", TokensModel.boardStatus(a, T));
+            assertNull("expired permissions are never advertised", codexBoard(a, T));
+        }
+        a.put("sourceCollectedAt", iso(T));
+        a.getJSONArray("windows").getJSONObject(0).put("resetsAt", iso(T));
+        assertEquals("a passed ordinary reset invalidates the permission reading", "stale", TokensModel.boardStatus(a, T));
+        assertNull(codexBoard(a, T));
+    }
+    @Test public void codexDetailUsesTheSameSourceFreshnessAsTheBoard() throws Exception {
+        org.json.JSONObject a = codexTile().put("lastSuccessAt", iso(T));
+        a.getJSONArray("windows").getJSONObject(0).put("startsAt", iso(T - 6 * 24 * H - 12 * H))
+                .put("resetsAt", iso(T + 12 * H)).put("remainingPercent", 60);
+        for (Object source : new Object[]{org.json.JSONObject.NULL, "", "not-a-date", T, iso(T - 120_001), iso(T + 60_001)}) {
+            a.put("sourceCollectedAt", source);
+            assertHistoricalCodexDetail(a);
+        }
+        a.remove("sourceCollectedAt");
+        assertHistoricalCodexDetail(a);
+        for (long source : new long[]{T - 120_000, T, T + 60_000}) {
+            a.put("sourceCollectedAt", iso(source));
+            assertEquals("connected", TokensModel.boardStatus(a, T));
+            assertEquals(TokensModel.boardStatus(a, T), TokensModel.effectiveStatus(a, T));
+            assertEquals("60%", TokensModel.headline(a, T));
+            assertEquals("Points 点数", TokensModel.balances(a, T).get(0)[0]);
+            assertEquals("重置卡明细", TokensModel.cards(a, SHANGHAI, T).heading);
+            assertEquals("即将重置", TokensModel.pace(a, T));
+        }
+        a.put("sourceCollectedAt", iso(T - 120_000));
+        assertEquals("stale", TokensModel.effectiveStatus(a, T + 1));
+        a.put("sourceCollectedAt", iso(T));
+        a.getJSONArray("windows").put(window("reserve", "备用", 0, "reserve").put("resetsAt", iso(T)));
+        assertEquals("a reserve reset does not expire the reading", "connected", TokensModel.effectiveStatus(a, T));
+        a.remove("sourceCollectedAt");
+        a.put("status", "needs_auth");
+        assertEquals("source freshness must retain authentication failures", "needs_auth", TokensModel.effectiveStatus(a, T));
+        a.put("product", "grok").put("status", "connected");
+        a.getJSONArray("windows").remove(1);
+        assertEquals("other products need no Codex source date", "connected", TokensModel.effectiveStatus(a, T));
+    }
+    private static void assertHistoricalCodexDetail(org.json.JSONObject a) throws Exception {
+        String before = a.toString();
+        assertEquals("stale", TokensModel.boardStatus(a, T));
+        assertEquals(TokensModel.boardStatus(a, T), TokensModel.effectiveStatus(a, T));
+        assertEquals("待更新", TokensModel.headline(a, T));
+        assertEquals("上次 Points", TokensModel.balances(a, T).get(0)[0]);
+        assertEquals("22,832.98", TokensModel.balances(a, T).get(0)[1]);
+        assertEquals("重置卡明细（上次记录）", TokensModel.cards(a, SHANGHAI, T).heading);
+        assertNull("historical readings never show pace", TokensModel.pace(a, T));
+        assertEquals("rendering preserves the last reading", before, a.toString());
     }
     static final java.time.ZoneId SHANGHAI = java.time.ZoneId.of("Asia/Shanghai");
     static final long T = java.time.Instant.parse("2026-10-17T02:00:00Z").toEpochMilli();
     static String iso(long ms) { return java.time.Instant.ofEpochMilli(ms).toString(); }
     static org.json.JSONObject codexTile() throws Exception {
         return new org.json.JSONObject().put("id", "codex-1").put("provider", "OpenAI").put("product", "codex").put("label", "ChatGPT Codex").put("status", "connected")
-                .put("lastSuccessAt", iso(T - 30_000)).put("profile", new org.json.JSONObject().put("email", "me@example.com"))
+                .put("lastSuccessAt", iso(T - 30_000)).put("sourceCollectedAt", iso(T - 30_000))
+                .put("profile", new org.json.JSONObject().put("email", "me@example.com"))
                 .put("subscription", new org.json.JSONObject().put("planName", "ChatGPT Pro 500").put("planMultiplier", 25))
                 .put("monthlyCost", new org.json.JSONObject().put("basis", "official-price").put("amountMinor", 50000).put("currency", "USD"))
                 .put("windows", new org.json.JSONArray().put(window("primary", "5 小时", 13, "default").put("resetsAt", iso(T + 5 * H))))
@@ -130,6 +335,53 @@ public final class TokensModelTest {
         assertEquals(java.util.List.of("5 小时重置：10/18 03:49", "每周重置：10/22 05:59"), TokensModel.resetLines(claude, SHANGHAI, T));
         assertEquals("重置卡明细暂未读取", TokensModel.cards(claude, SHANGHAI, T).notes.get(0));
     }
+    @Test public void cardsWithoutCountOrDetailsStayUnknown() throws Exception {
+        for (boolean emptyList : new boolean[] {false, true}) {
+            org.json.JSONObject data = new org.json.JSONObject();
+            if (emptyList) data.put("cards", new org.json.JSONArray());
+            org.json.JSONObject account = codexTile().put("resetCredits", data);
+            assertEquals(java.util.List.of("重置卡数量未提供"), TokensModel.cards(account, SHANGHAI, T).notes);
+            assertTrue(TokensModel.cards(account, SHANGHAI, T).items.isEmpty());
+            assertNull(TokensModel.cards(account, SHANGHAI, T).pending);
+        }
+    }
+
+    @Test public void cardsWithInvalidCountsStayUnknown() throws Exception {
+        for (Object count : new Object[] {JSONObjectNull(), "0", "invalid", true, -1, 0.5, 2147483648L,
+                new java.math.BigDecimal("1.0000000000000000001"), new java.math.BigDecimal("-1e-400")}) {
+            org.json.JSONObject account = codexTile().put("resetCredits", new org.json.JSONObject().put("available", count));
+            assertEquals("count=" + count, java.util.List.of("重置卡数量未提供"), TokensModel.cards(account, SHANGHAI, T).notes);
+        }
+    }
+
+    @Test public void cardsWithKnownCountsKeepZeroAndPositiveWording() throws Exception {
+        org.json.JSONObject data = new org.json.JSONObject().put("available", 0);
+        org.json.JSONObject account = codexTile().put("resetCredits", data);
+        assertEquals(java.util.List.of("暂无可用卡片"), TokensModel.cards(account, SHANGHAI, T).notes);
+        data.put("available", 2);
+        assertEquals(java.util.List.of("共有 2 张，逐张明细暂未读取"), TokensModel.cards(account, SHANGHAI, T).notes);
+    }
+
+    @Test public void missingCardCountPreservesDetailsAndOwnerObservation() throws Exception {
+        org.json.JSONObject account = codexTile();
+        account.getJSONObject("resetCredits").remove("available");
+        TokensModel.Cards cards = TokensModel.cards(account, SHANGHAI, T);
+        assertEquals(1, cards.items.size());
+        assertEquals("未使用", cards.items.get(0)[1]);
+        assertNull(cards.pending);
+        for (boolean keepDetails : new boolean[] {false, true}) {
+            org.json.JSONObject owner = observedClaude("owner-confirmed");
+            org.json.JSONObject data = owner.getJSONObject("reportedResetCredits");
+            data.remove("available");
+            if (!keepDetails) data.remove("cards");
+            TokensModel.Cards observed = TokensModel.cards(owner, SHANGHAI, T);
+            // An owner report without a count still reads as awaiting verification, never as web-verified.
+            assertEquals(keepDetails ? java.util.List.of("你确认的重置卡待自动核验（10/15）") : java.util.List.of("你确认的重置卡待自动核验（10/15）", "重置卡数量未提供"), observed.notes);
+            assertEquals(keepDetails ? 1 : 0, observed.items.size());
+            assertNull(observed.pending);
+        }
+    }
+
     @Test public void identityPaceSectionsAndOrder() throws Exception {
         org.json.JSONObject today = new org.json.JSONObject().put("id", "today-cn").put("provider", "TodayAI").put("product", "today-cn").put("label", "TodayAI 中国版").put("status", "connected")
                 .put("profile", new org.json.JSONObject().put("name", "手机尾号 5320")).put("monthlyCost", JSONObjectNull())

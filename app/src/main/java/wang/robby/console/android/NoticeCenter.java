@@ -73,8 +73,11 @@ final class NoticeCenter {
     }
 
     /** One read for every switched-on kind; runs on the watch's background thread. Failures are only recorded. */
+    static void check(Context c, MobileApi api, long now) { check(c, api::get, now); }
+    /** The same check loop with synthetic reads available to offline regression tests. */
+    interface Reader { JSONObject get(String path) throws Exception; }
     @android.annotation.SuppressLint("ApplySharedPref")
-    static void check(Context c, MobileApi api, long now) {
+    static void check(Context c, Reader api, long now) {
         Notices.Settings s = settings(c); if (s.on.isEmpty()) return;
         SharedPreferences p = prefs(c); Notices.State state;
         try { state = new Notices.State(new JSONObject(p.getString("state", "{}"))); } catch (org.json.JSONException e) { state = new Notices.State(null); }
@@ -95,7 +98,7 @@ final class NoticeCenter {
         Log.i("GodNotices", "check kinds=" + s.on.size() + " due=" + due.size() + " primed=" + primed + (error == null ? "" : " failed"));
         if (primed) for (Notices.Notice n : due) post(c, n);
     }
-    private static String reason(Exception e) { return e instanceof MobileApi.ApiError ? (((MobileApi.ApiError) e).status == 401 ? "登录已失效" : e.getMessage()) : e instanceof java.io.IOException ? "网络暂不可用" : "暂时无法检查"; }
+    private static String reason(Exception e) { return e instanceof Notices.InvalidMarketResponse ? "行情数据读取失败" : e instanceof MobileApi.ApiError ? (((MobileApi.ApiError) e).status == 401 ? "登录已失效" : e.getMessage()) : e instanceof java.io.IOException ? "网络暂不可用" : "暂时无法检查"; }
 
     static void channels(Context c) {
         NotificationChannel quota = new NotificationChannel(CH_QUOTA, "Token 额度提醒", NotificationManager.IMPORTANCE_DEFAULT);

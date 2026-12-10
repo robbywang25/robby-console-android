@@ -15,6 +15,13 @@ final class ReleaseNotes {
         Entry(String version, String date, String headline, String... items) { this.version = version; this.date = date; this.headline = headline; this.items = List.of(items); }
     }
     static final List<Entry> ALL = List.of(
+        new Entry("0.52.1", "2026-12-01", "看清 Codex 套餐与点数许可",
+            "看板分别显示可用路径和 Points 余额，只在明确获准时提示预计使用 Points。",
+            "额度记录过期后保留上次余额和重置卡，等待新读数确认使用路径。",
+            "关闭采集的额度账号会标清状态和上次读数时间，不再提示额度紧张或即将重置。",
+            "工程记录、账号活动和剪贴板日期跟着账号时区显示；补齐 OpenAI 项目排行和市场七日小图。",
+            "心力球新到的迟到片段也会整理，重试转写不再重复记，损坏的记录会保留原文件并提示。",
+            "微信卡片可以直接打开、分享链接，也能显示二维码。"),
         new Entry("0.52.0", "2026-11-27", "额度全量视图与四大移动控制面",
             "Token 额度支持按服务商、邮箱和续费台账切换，可预测耗尽时间与设备状态。",
             "重置日历与桌面小组件新增「只看 Coding」筛选并跨端同步，补齐 Gemini/Agy。",

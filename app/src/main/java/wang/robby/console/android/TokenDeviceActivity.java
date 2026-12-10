@@ -15,17 +15,16 @@ import android.widget.TextView;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
-import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import org.json.JSONArray;
 import org.json.JSONObject;
 import wang.robby.console.android.auth.AuthCoordinator;
+import wang.robby.console.android.TokenDeviceProjection.AccountDevices;
+import wang.robby.console.android.TokenDeviceProjection.AgentInfo;
+import wang.robby.console.android.TokenDeviceProjection.DeviceInfo;
+import wang.robby.console.android.TokenDeviceProjection.Model;
 
 /**
  * Native screen for `GET /api/mobile/v1/tokens/devices`: per-account machine presence,
@@ -38,134 +37,6 @@ public final class TokenDeviceActivity extends Activity {
     private LinearLayout content;
     private String selectedAccount;
     private volatile boolean alive = true;
-
-    static final class AgentInfo {
-        final String id, name, product, status, observedAt, statusBasis;
-        final int sessions;
-        AgentInfo(String id, String name, String product, String status, String observedAt, String statusBasis, int sessions) {
-            this.id = id;
-            this.name = name;
-            this.product = product;
-            this.status = status;
-            this.observedAt = observedAt;
-            this.statusBasis = statusBasis;
-            this.sessions = sessions;
-        }
-    }
-
-    static final class DeviceInfo {
-        final String id, name, platform, loginStatus, status, observedAt;
-        final List<AgentInfo> agents;
-        DeviceInfo(String id, String name, String platform, String loginStatus, String status, String observedAt, List<AgentInfo> agents) {
-            this.id = id;
-            this.name = name;
-            this.platform = platform;
-            this.loginStatus = loginStatus;
-            this.status = status;
-            this.observedAt = observedAt;
-            this.agents = agents;
-        }
-    }
-
-    static final class AccountDevices {
-        final String accountId, status, updatedAt;
-        final int onlineDevices, workingAgents, workingSessions;
-        final boolean truncated;
-        final List<DeviceInfo> devices;
-        AccountDevices(String accountId, String status, String updatedAt, int onlineDevices,
-                       int workingAgents, int workingSessions, boolean truncated, List<DeviceInfo> devices) {
-            this.accountId = accountId;
-            this.status = status;
-            this.updatedAt = updatedAt;
-            this.onlineDevices = onlineDevices;
-            this.workingAgents = workingAgents;
-            this.workingSessions = workingSessions;
-            this.truncated = truncated;
-            this.devices = devices;
-        }
-    }
-
-    static final class Model {
-        final String generatedAt;
-        final int accounts, readyAccounts, onlineDevices, workingAgents, workingSessions;
-        final Map<String, AccountDevices> byAccount;
-        Model(String generatedAt, int accounts, int readyAccounts, int onlineDevices,
-              int workingAgents, int workingSessions, Map<String, AccountDevices> byAccount) {
-            this.generatedAt = generatedAt;
-            this.accounts = accounts;
-            this.readyAccounts = readyAccounts;
-            this.onlineDevices = onlineDevices;
-            this.workingAgents = workingAgents;
-            this.workingSessions = workingSessions;
-            this.byAccount = byAccount;
-        }
-    }
-
-    static Model parse(JSONObject root) {
-        if (root == null || root.optInt("schemaVersion", -1) != 1) return null;
-        JSONObject summary = root.optJSONObject("summary");
-        int accounts = summary == null ? 0 : summary.optInt("accounts", 0);
-        int ready = summary == null ? 0 : summary.optInt("readyAccounts", 0);
-        int online = summary == null ? 0 : summary.optInt("onlineDevices", 0);
-        int working = summary == null ? 0 : summary.optInt("workingAgents", 0);
-        int sessions = summary == null ? 0 : summary.optInt("workingSessions", 0);
-
-        Map<String, AccountDevices> map = new LinkedHashMap<>();
-        JSONObject rawBy = root.optJSONObject("byAccount");
-        if (rawBy != null) {
-            for (Iterator<String> it = rawBy.keys(); it.hasNext(); ) {
-                String id = it.next();
-                JSONObject acc = rawBy.optJSONObject(id);
-                if (acc == null) continue;
-                JSONObject s = acc.optJSONObject("summary");
-                List<DeviceInfo> devices = new ArrayList<>();
-                JSONArray devArr = acc.optJSONArray("devices");
-                if (devArr != null) {
-                    for (int i = 0; i < devArr.length() && i < 100; i++) {
-                        JSONObject d = devArr.optJSONObject(i);
-                        if (d == null) continue;
-                        List<AgentInfo> agents = new ArrayList<>();
-                        JSONArray agArr = d.optJSONArray("agents");
-                        if (agArr != null) {
-                            for (int j = 0; j < agArr.length() && j < 50; j++) {
-                                JSONObject ag = agArr.optJSONObject(j);
-                                if (ag == null) continue;
-                                agents.add(new AgentInfo(
-                                    clean(ag.optString("id", "")),
-                                    clean(ag.optString("name", "Agent")),
-                                    clean(ag.optString("product", "")),
-                                    clean(ag.optString("status", "unknown")),
-                                    clean(ag.optString("observedAt", "")),
-                                    clean(ag.optString("statusBasis", "")),
-                                    Math.max(0, ag.optInt("sessions", 0))
-                                ));
-                            }
-                        }
-                        devices.add(new DeviceInfo(
-                            clean(d.optString("id", "")),
-                            clean(d.optString("name", "未命名设备")),
-                            clean(d.optString("platform", "")),
-                            clean(d.optString("loginStatus", "")),
-                            clean(d.optString("status", "unknown")),
-                            clean(d.optString("observedAt", "")),
-                            agents
-                        ));
-                    }
-                }
-                map.put(id, new AccountDevices(
-                    id,
-                    clean(acc.optString("status", "unavailable")),
-                    clean(acc.optString("updatedAt", "")),
-                    s == null ? 0 : s.optInt("onlineDevices", 0),
-                    s == null ? 0 : s.optInt("workingAgents", 0),
-                    s == null ? 0 : s.optInt("workingSessions", 0),
-                    Boolean.TRUE.equals(acc.opt("truncated")),
-                    devices
-                ));
-            }
-        }
-        return new Model(clean(root.optString("generatedAt", "")), accounts, ready, online, working, sessions, map);
-    }
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         PreviewMode.configure(this, getIntent());
@@ -219,29 +90,32 @@ public final class TokenDeviceActivity extends Activity {
         String route = selectedAccount == null
             ? AccountCenter.TOKENS_DEVICES
             : AccountCenter.TOKENS_DEVICES + "?account=" + selectedAccount;
+        String requestedAccount = selectedAccount;
         worker.execute(() -> {
-            JSONObject raw = null;
+            Model model = null;
             Exception err = null;
             try {
+                JSONObject raw;
                 if (PreviewMode.isBuild()) {
                     raw = PreviewMode.data(AccountCenter.TOKENS_DEVICES);
                 } else {
                     MobileApi api = new MobileApi(AuthCoordinator.get(this).session());
                     raw = api.get(route);
                 }
+                model = TokenDeviceProjection.parse(raw, requestedAccount);
             } catch (Exception e) {
                 err = e;
             }
-            JSONObject finalRaw = raw;
+            Model finalModel = model;
             Exception finalErr = err;
             runOnUiThread(() -> {
-                if (!alive || isDestroyed()) return;
-                render(finalRaw, finalErr);
+                if (!alive || isDestroyed() || !Objects.equals(requestedAccount, selectedAccount)) return;
+                render(finalModel, finalErr);
             });
         });
     }
 
-    private void render(JSONObject raw, Exception err) {
+    private void render(Model m, Exception err) {
         content.removeAllViews();
         if (err != null) {
             LinearLayout card = theme.card(content);
@@ -256,7 +130,6 @@ public final class TokenDeviceActivity extends Activity {
             card.addView(retry, new LinearLayout.LayoutParams(-1, -2));
             return;
         }
-        Model m = parse(raw);
         if (m == null) {
             LinearLayout card = theme.card(content);
             card.addView(theme.text("设备状态接口返回格式不兼容。", 14, false));
@@ -330,7 +203,14 @@ public final class TokenDeviceActivity extends Activity {
         meta.setPadding(0, theme.dp(3), 0, theme.dp(6));
         card.addView(meta);
 
-        if (acc.devices.isEmpty()) {
+        String omitted = TokenDeviceProjection.omissionText(acc);
+        if (!omitted.isEmpty()) {
+            TextView note = theme.text(omitted, 12, false);
+            note.setTextColor(theme.muted);
+            note.setPadding(0, theme.dp(4), 0, theme.dp(6));
+            card.addView(note);
+        }
+        if (acc.devices.isEmpty() && acc.omittedDevices == 0) {
             TextView empty = theme.text("not_configured".equals(acc.status) ? "未接通设备观测" : "当前无在线设备记录", 13, false);
             empty.setTextColor(theme.faint);
             card.addView(empty);
@@ -462,10 +342,6 @@ public final class TokenDeviceActivity extends Activity {
         if (raw == null) return null;
         String t = raw.trim();
         return t.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,119}") ? t : null;
-    }
-
-    private static String clean(String v) {
-        return v == null ? "" : v.replaceAll("[\\u0000-\\u001f\\u007f-\\u009f]", " ").trim();
     }
 
     private static String shortTime(String iso) {

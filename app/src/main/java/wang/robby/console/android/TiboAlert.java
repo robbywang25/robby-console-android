@@ -53,6 +53,17 @@ final class TiboAlert {
         out.sort((a, b) -> Long.compare(b.published, a.published)); return out;
     }
 
+    /** Save IDs only after submission succeeds; a check with nothing due still saves its baseline. */
+    static void deliver(List<TiboAlert> alerts, List<TiboAlert> due, Set<String> seen,
+                        java.util.function.BiConsumer<TiboAlert, Integer> ring,
+                        java.util.function.Consumer<Set<String>> save) {
+        Set<String> nextSeen = new HashSet<>(seen);
+        if (nextSeen.size() > 400) nextSeen.clear();
+        for (TiboAlert a : alerts) nextSeen.add(a.id);
+        if (!due.isEmpty()) ring.accept(due.get(0), due.size() - 1);
+        save.accept(nextSeen);
+    }
+
     String kindLabel() { return TiboChallenge.kindLabel(kind); }
     String heading() {
         String base = switch (kind) { case "reset-scheduled" -> "Tibo 定好了额度重置时间"; case "cards-announced" -> "Tibo 宣布发放重置卡"; case "cards-scheduled" -> "Tibo 定好了发卡时间"; default -> "Tibo 预告了额度重置"; };

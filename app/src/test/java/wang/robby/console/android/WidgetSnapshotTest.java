@@ -41,6 +41,39 @@ public final class WidgetSnapshotTest {
         String line = WidgetSnapshot.tokenLine(rows.getJSONObject(0), BEIJING, NOW);
         assertTrue(line, line.startsWith("Codex · codex-1  15%") && line.endsWith(" 重置"));
     }
+    @Test public void pausedTokensKeepHistoricalPercentWithoutCurrentColorOrReset() throws Exception {
+        JSONObject a = account("paused", "codex", 10, NOW + H)
+            .put("collection", new JSONObject().put("enabled", false));
+        JSONObject row = WidgetSnapshot.tokens(new JSONObject().put("accounts", new JSONArray().put(a)), Set.of())
+            .getJSONArray("rows").getJSONObject(0);
+        assertEquals("10%", WidgetSnapshot.value(row));
+        assertFalse("GodWidgets uses fresh to mute both percentage and progress bar", WidgetSnapshot.fresh(row));
+        assertEquals("已关闭采集", row.getString("state"));
+        assertEquals(0, row.getLong("resetAt"));
+        assertEquals("", WidgetSnapshot.resetNote(row, BEIJING, NOW));
+        assertEquals("Codex · paused  上次 10%", WidgetSnapshot.tokenLine(row, BEIJING, NOW));
+    }
+    @Test public void pausedTokensWithoutWindowsShowPausedRegardlessOfOriginalStatus() throws Exception {
+        for (String status : List.of("connected", "stale", "needs_auth")) {
+            JSONObject a = account("paused", "codex", 10, NOW + H).put("status", status)
+                .put("collection", new JSONObject().put("enabled", false)).put("windows", new JSONArray());
+            JSONObject row = WidgetSnapshot.tokens(new JSONObject().put("accounts", new JSONArray().put(a)), Set.of())
+                .getJSONArray("rows").getJSONObject(0);
+            assertEquals(status, "已关闭采集", WidgetSnapshot.value(row));
+            assertFalse(status, WidgetSnapshot.fresh(row));
+            assertEquals("Codex · paused  已关闭采集", WidgetSnapshot.tokenLine(row, BEIJING, NOW));
+        }
+    }
+    @Test public void onlyLiteralFalsePausesWidgetCollection() throws Exception {
+        for (Object enabled : new Object[]{true, "false", 0, JSONObject.NULL}) {
+            JSONObject a = account("active", "codex", 10, NOW + H)
+                .put("collection", new JSONObject().put("enabled", enabled));
+            JSONObject row = WidgetSnapshot.tokens(new JSONObject().put("accounts", new JSONArray().put(a)), Set.of())
+                .getJSONArray("rows").getJSONObject(0);
+            assertTrue(WidgetSnapshot.fresh(row));
+            assertEquals("13:00 重置", WidgetSnapshot.resetNote(row, BEIJING, NOW));
+        }
+    }
     @Test public void twoColumnWidgetKeepsSupplierPairsAdjacentAfterASingleAccount() throws Exception {
         JSONArray rows = new JSONArray();
         for (String kind : List.of("OpenAI", "OpenAI", "Claude", "Claude", "Grok", "Grok", "Cursor", "TodayAI", "TodayAI", "Gemini", "Gemini"))
@@ -101,6 +134,61 @@ public final class WidgetSnapshotTest {
         assertEquals(15, s.getInt("online")); assertEquals(17, s.getInt("total")); assertEquals(3, s.getInt("issues"));
         assertFalse("no site names", s.toString().contains("博客"));
         assertNull(WidgetSnapshot.status(new JSONObject()));
+    }
+    private static JSONObject statusSummary() throws Exception {
+        return new JSONObject().put("publicOnline", 2).put("publicKnown", 3).put("publicTotal", 4)
+            .put("privateOnline", 5).put("privateKnown", 6).put("privateTotal", 7)
+            .put("upstreamOperational", 1).put("upstreamTotal", 2);
+    }
+    private static JSONObject statusSnapshot(JSONObject summary) throws Exception {
+        return WidgetSnapshot.status(new JSONObject().put("status", new JSONObject().put("summary", summary)));
+    }
+    @Test public void statusRejectsMissingKnownCounts() throws Exception {
+        for (String key : new String[]{"publicKnown", "privateKnown"}) {
+            JSONObject sum = statusSummary(); sum.remove(key);
+            assertNull(key, statusSnapshot(sum));
+        }
+    }
+    @Test public void statusRejectsNullKnownCounts() throws Exception {
+        for (String key : new String[]{"publicKnown", "privateKnown"})
+            assertNull(key, statusSnapshot(statusSummary().put(key, JSONObject.NULL)));
+    }
+    @Test public void statusRejectsNonNumericKnownCounts() throws Exception {
+        for (String key : new String[]{"publicKnown", "privateKnown"})
+            assertNull(key, statusSnapshot(statusSummary().put(key, "unknown")));
+    }
+    @Test public void statusRejectsMissingNullAndNonNumericCounts() throws Exception {
+        for (String key : new String[]{"publicOnline", "publicKnown", "publicTotal", "privateOnline", "privateKnown", "privateTotal", "upstreamOperational", "upstreamTotal"}) {
+            JSONObject missing = statusSummary(); missing.remove(key);
+            assertNull("missing " + key, statusSnapshot(missing));
+            for (Object invalid : new Object[]{JSONObject.NULL, "unknown", "3", true, new JSONObject(), 1.5, 4294967296L})
+                assertNull(key + " = " + invalid, statusSnapshot(statusSummary().put(key, invalid)));
+        }
+    }
+    @Test public void statusRejectsContradictoryOrNegativeCounts() throws Exception {
+        for (String prefix : new String[]{"public", "private"}) {
+            for (int[] counts : new int[][]{{-1, 0, 1}, {0, -1, 1}, {0, 0, -1}, {2, 1, 3}, {1, 3, 2}, {3, 2, 1}}) {
+                JSONObject sum = statusSummary().put(prefix + "Online", counts[0]).put(prefix + "Known", counts[1]).put(prefix + "Total", counts[2]);
+                assertNull(prefix + " " + java.util.Arrays.toString(counts), statusSnapshot(sum));
+            }
+        }
+        for (int[] counts : new int[][]{{-1, 1}, {0, -1}, {3, 2}})
+            assertNull("upstream " + java.util.Arrays.toString(counts), statusSnapshot(statusSummary().put("upstreamOperational", counts[0]).put("upstreamTotal", counts[1])));
+    }
+    @Test public void completeStatusKeepsUnknownSitesSeparateFromIssuesAndAcceptsZero() throws Exception {
+        JSONObject snap = statusSnapshot(statusSummary());
+        assertEquals(7, snap.getInt("online")); assertEquals(11, snap.getInt("total")); assertEquals(3, snap.getInt("issues"));
+        JSONObject empty = statusSummary();
+        java.util.Iterator<String> keys = empty.keys();
+        while (keys.hasNext()) empty.put(keys.next(), 0);
+        snap = statusSnapshot(empty);
+        assertEquals(0, snap.getInt("online")); assertEquals(0, snap.getInt("total")); assertEquals(0, snap.getInt("issues"));
+    }
+    @Test public void statusRejectsTotalsThatWouldOverflowTheWidgetCounters() throws Exception {
+        JSONObject sum = statusSummary();
+        for (String prefix : new String[]{"public", "private"})
+            sum.put(prefix + "Online", Integer.MAX_VALUE).put(prefix + "Known", Integer.MAX_VALUE).put(prefix + "Total", Integer.MAX_VALUE);
+        assertNull(statusSnapshot(sum));
     }
     @Test public void wechatKeepsTodayAndTheWeeklyAverageOnly() throws Exception {
         JSONObject envelope = WechatDigest.exampleResponse(Instant.ofEpochMilli(NOW));

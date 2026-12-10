@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 /**
  * UU 远程: the cross-app protocol NetEase published in netease-uuyc/uuremote-integration-guide (MIT). God opens
@@ -121,6 +122,7 @@ final class UURemote {
     }
     static String bindText(String code) {
         return switch (code) {
+            case "local_devices_unreadable" -> "这台手机保存的电脑列表无法读取，已暂停绑定。原记录已保留。";
             case "no_device" -> "当前 UU 账号下没有可绑定的 Windows 或 Mac 电脑。先在电脑上安装 UU 远程并登录同一账号。";
             case "user_cancel" -> "已取消绑定。";
             case "timeout" -> "UU 远程等待登录或加载设备列表超时，请重试。";
@@ -156,11 +158,20 @@ final class UURemote {
             default -> "上次：连接失败";
         };
     }
+    /** Null means unreadable storage; only an absent preference or a valid empty array means no computers. */
     static List<Device> parseDevices(String json) {
-        List<Device> out = new ArrayList<>(); if (json == null || json.isEmpty()) return out;
-        try { JSONArray a = new JSONArray(json); for (int i = 0; i < a.length(); i++) { JSONObject o = a.optJSONObject(i); if (o == null) continue; Device d = Device.of(o); if (!d.key.isEmpty() && !d.id.isEmpty()) out.add(d); } }
-        catch (org.json.JSONException ignored) {}
-        return out;
+        List<Device> out = new ArrayList<>(); if (json == null) return out;
+        try {
+            JSONTokener tokener = new JSONTokener(json); Object value = tokener.nextValue();
+            if (!(value instanceof JSONArray a) || tokener.nextClean() != 0) return null;
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o == null || !(o.opt("key") instanceof String key) || key.isEmpty()
+                        || !(o.opt("id") instanceof String id) || id.isEmpty()) return null;
+                out.add(Device.of(o));
+            }
+            return out;
+        } catch (org.json.JSONException e) { return null; }
     }
     static String serialize(List<Device> devices) { JSONArray a = new JSONArray(); for (Device d : devices) a.put(d.json()); return a.toString(); }
     /** The next unused 电脑 N, for a computer bound without a name yet. */
@@ -190,11 +201,11 @@ final class UURemote {
     private static SharedPreferences prefs(Context ctx) { return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
     static List<Device> devices(Context ctx) { return parseDevices(prefs(ctx).getString(DEVICES, null)); }
     private static void save(Context ctx, List<Device> devices) { prefs(ctx).edit().putString(DEVICES, serialize(devices)).apply(); }
-    static Device device(Context ctx, String key) { for (Device d : devices(ctx)) if (d.key.equals(key)) return d; return null; }
+    static Device device(Context ctx, String key) { List<Device> all = devices(ctx); if (all != null) for (Device d : all) if (d.key.equals(key)) return d; return null; }
     static void rename(Context ctx, String key, String name) { replace(ctx, key, d -> d.named(name)); }
-    static void remove(Context ctx, String key) { List<Device> all = devices(ctx); all.removeIf(d -> d.key.equals(key)); save(ctx, all); }
+    static void remove(Context ctx, String key) { List<Device> all = devices(ctx); if (all == null) return; all.removeIf(d -> d.key.equals(key)); save(ctx, all); }
     private static void replace(Context ctx, String key, java.util.function.UnaryOperator<Device> change) {
-        List<Device> all = devices(ctx); for (int i = 0; i < all.size(); i++) if (all.get(i).key.equals(key)) all.set(i, change.apply(all.get(i))); save(ctx, all);
+        List<Device> all = devices(ctx); if (all == null) return; for (int i = 0; i < all.size(); i++) if (all.get(i).key.equals(key)) all.set(i, change.apply(all.get(i))); save(ctx, all);
     }
     private static String scheme(Context ctx) { return ctx.getPackageName(); }
 
@@ -203,6 +214,7 @@ final class UURemote {
      * started from, kept with the nonce so it survives God being stopped while UU 远程 is in front.
      */
     static boolean bind(Context ctx, String replace) {
+        if (devices(ctx) == null) return false;
         String nonce = UUID.randomUUID().toString(); SharedPreferences.Editor e = prefs(ctx).edit().putString(BIND_NONCE, nonce).putLong(BIND_AT, System.currentTimeMillis());
         (replace == null ? e.remove(BIND_REPLACE) : e.putString(BIND_REPLACE, replace)).apply();
         return open(ctx, bindRequest(bindCallback(scheme(ctx)), nonce));
@@ -226,12 +238,7 @@ final class UURemote {
     static Result receive(Context ctx, Uri uri) {
         SharedPreferences p = prefs(ctx); Map<String, String> q = query(uri.getEncodedQuery()); long now = System.currentTimeMillis();
         if (BIND.equals(uri.getPath())) {
-            String nonce = now - p.getLong(BIND_AT, 0) <= PENDING_MILLIS ? p.getString(BIND_NONCE, null) : null;
-            Result r = readBind(q, nonce); if (r == null) return null;
-            String replace = p.getString(BIND_REPLACE, null); p.edit().remove(BIND_NONCE).remove(BIND_AT).remove(BIND_REPLACE).apply();
-            if (!r.ok) return new Result(true, false, r.code, null, replace != null);
-            Merge m = merge(devices(ctx), r.code, replace, UUID.randomUUID().toString().substring(0, 8), now); save(ctx, m.devices);
-            return new Result(true, true, m.code, m.key, replace != null);
+            return receiveBind(p, q, now);
         }
         if (CONTROL.equals(uri.getPath())) {
             String nonce = now - p.getLong(CONTROL_AT, 0) <= PENDING_MILLIS ? p.getString(CONTROL_NONCE, null) : null;
@@ -240,5 +247,18 @@ final class UURemote {
             return r;
         }
         return null;
+    }
+
+    /** Same persisted callback path without requiring an Android Uri in JVM tests. */
+    static Result receiveBind(SharedPreferences p, Map<String, String> q, long now) {
+        String nonce = now - p.getLong(BIND_AT, 0) <= PENDING_MILLIS ? p.getString(BIND_NONCE, null) : null;
+        Result r = readBind(q, nonce); if (r == null) return null;
+        String replace = p.getString(BIND_REPLACE, null); p.edit().remove(BIND_NONCE).remove(BIND_AT).remove(BIND_REPLACE).apply();
+        if (!r.ok) return new Result(true, false, r.code, null, replace != null);
+        List<Device> before = parseDevices(p.getString(DEVICES, null));
+        if (before == null) return new Result(true, false, "local_devices_unreadable", null, replace != null);
+        Merge m = merge(before, r.code, replace, UUID.randomUUID().toString().substring(0, 8), now);
+        p.edit().putString(DEVICES, serialize(m.devices)).apply();
+        return new Result(true, true, m.code, m.key, replace != null);
     }
 }

@@ -1,6 +1,10 @@
 package wang.robby.console.android;
 
 import static org.junit.Assert.*;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
+import java.lang.reflect.Proxy;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.*;
@@ -62,13 +66,111 @@ public final class MarketNoticeTest {
         assertTrue("the fall is not said a read later", Notices.market(market(110, 100, 100, 100, 100, 100, 120, 115), st, on(3, 5), T0 + 10 * MIN, ZONE).isEmpty());
     }
 
-    @Test public void offMissingAndUnavailableStayQuiet() throws Exception {
+    @Test public void offAndUnavailableStayQuiet() throws Exception {
         assertTrue(Notices.market(market(120, 100, 100, 100), new Notices.State(null), new Notices.Settings(Set.of(Notices.SITES), 30, 10), T0, ZONE).isEmpty());
-        assertTrue(Notices.market(new JSONObject(), new Notices.State(null), on(3, 5), T0, ZONE).isEmpty());
+        assertTrue(Notices.market(new JSONObject(), new Notices.State(null), new Notices.Settings(Set.of(Notices.SITES), 30, 10), T0, ZONE).isEmpty());
         JSONObject gone = market(120, 100, 100, 100); gone.getJSONObject("history").put("unavailableSymbols", new JSONArray().put("COIN-A"));
         assertTrue(Notices.market(gone, new Notices.State(null), on(3, 5), T0, ZONE).isEmpty());
         // Without a quote the newest close stands for now.
         assertEquals("合成币 A 3 天内上涨 8.0%", Notices.market(market(0, 100, 100, 100, 100, 100, 100, 108), new Notices.State(null), on(3, 5), T0, ZONE).get(0).title);
+    }
+
+    @Test public void invalidResponseShapesFailWithoutChangingRememberedMoves() throws Exception {
+        for (JSONObject invalid : invalidMarkets()) {
+            Notices.State state = new Notices.State(new JSONObject("{\"market\":{\"COIN-A\":{\"up\":6,\"seenAt\":1}}}"));
+            String before = state.json.toString();
+            assertThrows("missing or non-array history.series must fail: " + invalid, IllegalArgumentException.class,
+                () -> Notices.market(invalid, state, on(3, 5), T0, ZONE));
+            assertEquals(before, state.json.toString());
+        }
+    }
+
+    @Test public void invalidReadsStayFailedAndRetryDespiteOtherSuccessfulReads() throws Exception {
+        for (JSONObject invalid : invalidMarkets()) {
+            for (boolean primed : new boolean[]{false, true}) {
+                MemoryPreferences p = new MemoryPreferences();
+                p.values.put("on", Set.of(Notices.MARKET, Notices.SITES));
+                p.values.put("primed", primed);
+                long previous = T0 - NoticeCenter.MARKET_EVERY;
+                p.values.put("marketReadAt", previous);
+                List<String> reads = new ArrayList<>();
+                NoticeCenter.Reader reader = route -> {
+                    reads.add(route);
+                    return route.equals("market") ? invalid : new JSONObject().put("status", new JSONObject().put("sites", new JSONArray()));
+                };
+                NoticeCenter.check(p.context(), reader, T0);
+                assertEquals("invalid market must remain a visible failure even after overview succeeds", "行情数据读取失败", p.values.get("lastError"));
+                assertEquals("failed reads cannot postpone retries", previous, p.values.get("marketReadAt"));
+                assertEquals("a failed first read cannot prime notifications", primed, p.values.get("primed"));
+                assertEquals(T0, p.values.get("lastCheckAt"));
+                NoticeCenter.check(p.context(), reader, T0 + MIN);
+                assertEquals(List.of("overview", "market", "overview", "market"), reads);
+                assertEquals(previous, p.values.get("marketReadAt"));
+                assertEquals("行情数据读取失败", p.values.get("lastError"));
+            }
+        }
+    }
+
+    @Test public void validEmptySeriesSucceedsAndStartsTheNormalThrottle() throws Exception {
+        MemoryPreferences p = new MemoryPreferences(); p.values.put("on", Set.of(Notices.MARKET));
+        p.values.put("lastError", "行情数据读取失败");
+        List<String> reads = new ArrayList<>();
+        NoticeCenter.Reader reader = route -> {
+            reads.add(route);
+            return new JSONObject().put("history", new JSONObject().put("series", new JSONArray()));
+        };
+        NoticeCenter.check(p.context(), reader, T0);
+        assertEquals(T0, p.values.get("marketReadAt"));
+        assertEquals(true, p.values.get("primed"));
+        assertFalse(p.values.containsKey("lastError"));
+        NoticeCenter.check(p.context(), reader, T0 + NoticeCenter.MARKET_EVERY - 1);
+        assertEquals(List.of("market"), reads);
+        NoticeCenter.check(p.context(), reader, T0 + NoticeCenter.MARKET_EVERY);
+        assertEquals(List.of("market", "market"), reads);
+    }
+
+    private static List<JSONObject> invalidMarkets() throws Exception {
+        List<JSONObject> out = new ArrayList<>();
+        // An empty watchlist alone is not evidence that an omitted history means a successful empty read.
+        out.add(new JSONObject().put("watchlist", new JSONArray()));
+        out.add(null);
+        for (Object history : new Object[]{JSONObject.NULL, "bad", new JSONArray(), new JSONObject()})
+            out.add(new JSONObject().put("history", history));
+        for (Object series : new Object[]{JSONObject.NULL, "bad", new JSONObject(), 0})
+            out.add(new JSONObject().put("history", new JSONObject().put("series", series)));
+        return out;
+    }
+
+    /** Exercise the production check loop using memory only, with separate widget preferences. */
+    private static final class MemoryPreferences {
+        final Map<String, Object> values = new HashMap<>();
+        private SharedPreferences preferences(Map<String, Object> store) {
+            return (SharedPreferences) Proxy.newProxyInstance(SharedPreferences.class.getClassLoader(), new Class<?>[]{SharedPreferences.class}, (proxy, method, args) -> {
+                if (method.getName().equals("edit")) {
+                    Map<String, Object> pending = new HashMap<>(); Set<String> removed = new HashSet<>();
+                    return Proxy.newProxyInstance(SharedPreferences.Editor.class.getClassLoader(), new Class<?>[]{SharedPreferences.Editor.class}, (editor, edit, data) -> {
+                        switch (edit.getName()) {
+                            case "putString", "putLong", "putBoolean" -> pending.put((String) data[0], data[1]);
+                            case "remove" -> removed.add((String) data[0]);
+                            case "apply", "commit" -> { for (String key : removed) store.remove(key); store.putAll(pending); return edit.getName().equals("commit") ? true : null; }
+                            default -> throw new AssertionError(edit.getName());
+                        }
+                        return editor;
+                    });
+                }
+                return switch (method.getName()) {
+                    case "getString", "getStringSet", "getInt", "getLong", "getBoolean" -> store.getOrDefault(args[0], args[1]);
+                    default -> throw new AssertionError(method.getName());
+                };
+            });
+        }
+        Context context() {
+            SharedPreferences notices = preferences(values), widgets = preferences(new HashMap<>());
+            return new ContextWrapper(null) {
+                @Override public Context getApplicationContext() { return this; }
+                @Override public SharedPreferences getSharedPreferences(String name, int mode) { return name.equals("god-notices") ? notices : widgets; }
+            };
+        }
     }
 
     @Test public void stateKeepsOnlySymbolsAndNumbers() throws Exception {

@@ -135,14 +135,11 @@ final class GodWidgets {
             case WidgetSnapshot.TOKENS: return tokens(c, data, stale, at, now, zone, body - 2, f, w >= 200 * f, roomy); // two columns only while names stay legible
             case WidgetSnapshot.CALENDAR: return calendar(c, data, stale, at, now, zone, Math.max(1, Math.min(5, (int) ((body - 3) / (6 + 19 * f)))), roomy);
             case WidgetSnapshot.STATUS: {
-                int issues = data == null ? 0 : data.optInt("issues");
-                String value = data == null ? "—" : String.valueOf(data.optInt("online")), unit = data == null ? "" : "/ " + data.optInt("total") + " 在线";
-                String line = data == null ? "打开 God 后显示" : issues > 0 ? issues + " 项异常" : "全部正常";
-                int dot = data == null ? 0 : stale ? R.color.widget_faint : issues > 0 ? R.color.widget_alert : R.color.widget_ok;
-                RemoteViews v = figure(c, "运行状态", "pulse", 0xff22c55e, "status", 23, value, unit, line, dot, stale || data == null, at, now, zone, roomy);
-                int total = data == null ? 0 : data.optInt("total");
-                if (total > 0) { v.setViewVisibility(R.id.wf_bar, View.VISIBLE); v.setProgressBar(R.id.wf_bar, total, Math.max(0, Math.min(total, data.optInt("online"))), false);
-                    if (Build.VERSION.SDK_INT >= 31) v.setColorStateList(R.id.wf_bar, "setProgressTintList", stale ? R.color.widget_faint : issues > 0 ? R.color.widget_warn : R.color.widget_ok); }
+                StatusWidgetState state = new StatusWidgetState(data);
+                int dot = data == null ? 0 : stale ? R.color.widget_faint : state.issues > 0 ? R.color.widget_alert : !state.complete ? R.color.widget_faint : R.color.widget_ok;
+                RemoteViews v = figure(c, "运行状态", "pulse", 0xff22c55e, "status", 23, state.value, state.unit, state.line, dot, stale || !state.complete, at, now, zone, roomy);
+                if (state.showBar) { v.setViewVisibility(R.id.wf_bar, View.VISIBLE); v.setProgressBar(R.id.wf_bar, state.total, Math.max(0, Math.min(state.total, state.online)), false);
+                    if (Build.VERSION.SDK_INT >= 31) v.setColorStateList(R.id.wf_bar, "setProgressTintList", stale || !state.complete ? R.color.widget_faint : state.issues > 0 ? R.color.widget_warn : R.color.widget_ok); }
                 return v;
             }
             case WidgetSnapshot.WECHAT: {

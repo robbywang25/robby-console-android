@@ -179,6 +179,7 @@ final class PreviewMode {
  if(path.equals("overview"))return new JSONObject("{\"apiVersion\":\"2026-08-01\",\"summary\":{\"servicesOnline\":18,\"servicesKnown\":20,\"servicesTotal\":22,\"infrastructureInstances\":4,\"domainAssets\":12},\"status\":{\"schemaVersion\":2,\"summary\":{},\"sites\":[],\"upstreams\":[]},\"notices\":[{\"title\":\"演示域名即将到期\",\"severity\":\"warning\",\"detail\":\"合成提醒 · 请查看域名资产\"}]} ").put("generatedAt",time).put("status",status(time));
  if(path.equals("travel-ledger/current/projects"))return new JSONObject("{\"schemaVersion\":1,\"projects\":[{\"id\":\"00000000000000000000000000000001\",\"name\":\"界面演示账本\"}]}").put("generatedAt",time);
  if(path.startsWith("travel-ledger/current/snapshot"))return new JSONObject("{\"schemaVersion\":1,\"project\":{\"id\":\"00000000000000000000000000000001\",\"name\":\"界面演示账本\"},\"summary\":{},\"entries\":[],\"people\":[],\"page\":{\"hasMore\":false}}").put("generatedAt",time);
+ if(path.equals(AccountCenter.DISPLAY_ZONE))return new JSONObject().put("schemaVersion",1).put("timeZone","browser");
  if(path.equals("account/status"))return new JSONObject("""
   {"schemaVersion":1,"canWrite":true,"displayName":"演示用户","unavailable":[],
    "security":{"totpBound":true,"passkeyBound":true,"twoFactorRequired":true,"settingsUrl":"https://auth.god.robby.wang/settings/two-factor-authentication","passkeys":[

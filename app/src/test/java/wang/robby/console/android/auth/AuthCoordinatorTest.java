@@ -89,6 +89,28 @@ public class AuthCoordinatorTest {
         f.coordinator.attach(fresh); f.main.drain();
         assertEquals(1, fresh.changes); assertEquals(1, old.changes);
     }
+    @Test public void callbackCompletedWhilePausedReplaysAuthenticatedStateOnEveryAttach() {
+        for (boolean recreated : new boolean[]{false, true}) {
+            Fixture f = new Fixture();
+            List<Boolean> sessions = new ArrayList<>();
+            Observer old = new Observer() {
+                @Override public void onAuthChanged() { sessions.add(f.backend.session); }
+            };
+            f.coordinator.attach(old); f.main.drain();
+            assertEquals(List.of(false), sessions);
+            f.coordinator.detach(old);
+            f.coordinator.callbackValue("https://callback.example?code=synthetic");
+            f.worker.drain(); f.main.drain();
+            assertEquals("no callback is delivered while paused", List.of(false), sessions);
+            Observer resumed = recreated ? new Observer() {
+                @Override public void onAuthChanged() { sessions.add(f.backend.session); }
+            } : old;
+            f.coordinator.attach(resumed); f.main.drain();
+            assertEquals("resume sees the completed session even without a new auth event", List.of(false, true), sessions);
+            f.coordinator.detach(resumed); f.coordinator.attach(resumed); f.main.drain();
+            assertEquals(List.of(false, true, true), sessions);
+        }
+    }
     @Test public void logoutCancelsQueuedCallback() {
         Fixture f = new Fixture();
         f.coordinator.callbackValue("https://callback.example?code=memory-only"); f.coordinator.logout();
