@@ -125,6 +125,19 @@ final class OpsReadPages {
         return p != null && p.optInt("schemaVersion", -1) == 1 && (p.has("alerts") || p.has("servers") || p.has("storage"));
     }
 
+    static String sentinelCardTitle(SentinelSummary m) {
+        int urgent = m.criticalCount + m.warningCount;
+        return urgent > 0 ? urgent + " 项关注" : m.partial ? "部分探测缺失" : "全部正常";
+    }
+
+    static String sentinelAlertsTitle(SentinelSummary m) {
+        return m.alerts.isEmpty() ? (m.partial ? "部分探测缺失" : "所有核心链路正常") : "活跃告警 (" + m.alerts.size() + ")";
+    }
+
+    static boolean sentinelHasWarning(SentinelSummary m) {
+        return m.warningCount > 0 || m.partial;
+    }
+
     static void renderSentinelCard(Context ctx, LinearLayout shell, JSONObject p) {
         ConsoleTheme theme = new ConsoleTheme(ctx);
         SentinelSummary m = parseSentinel(p);
@@ -132,9 +145,8 @@ final class OpsReadPages {
             FeatureRenderer.widgetMessage(ctx, shell, "哨兵状态暂不可读");
             return;
         }
-        int urgent = m.criticalCount + m.warningCount;
-        TextView big = theme.text(urgent > 0 ? urgent + " 项关注" : "全部正常", 22, true);
-        big.setTextColor(m.criticalCount > 0 ? theme.danger : m.warningCount > 0 ? theme.warning : theme.success);
+        TextView big = theme.text(sentinelCardTitle(m), 22, true);
+        big.setTextColor(m.criticalCount > 0 ? theme.danger : sentinelHasWarning(m) ? theme.warning : theme.success);
         big.setPadding(0, theme.dp(8), 0, 0);
         shell.addView(big);
 
@@ -160,20 +172,21 @@ final class OpsReadPages {
         LinearLayout alertCard = theme.card(root);
         LinearLayout ah = new LinearLayout(ctx);
         ah.setGravity(Gravity.CENTER_VERTICAL);
-        int topTone = m.criticalCount > 0 ? theme.danger : m.warningCount > 0 ? theme.warning : theme.success;
+        int topTone = m.criticalCount > 0 ? theme.danger : sentinelHasWarning(m) ? theme.warning : theme.success;
         ah.addView(theme.dot(topTone, 9));
-        TextView aTitle = theme.text(m.alerts.isEmpty() ? "所有核心链路正常" : "活跃告警 (" + m.alerts.size() + ")", 17, true);
+        TextView aTitle = theme.text(sentinelAlertsTitle(m), 17, true);
         aTitle.setAccessibilityHeading(true);
         aTitle.setPadding(theme.dp(8), 0, 0, 0);
         ah.addView(aTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        if (m.partial) {
+        if (m.partial && !m.alerts.isEmpty()) {
             TextView pt = theme.text("部分探测缺失", 12, false);
             pt.setTextColor(theme.warning);
             ah.addView(pt);
         }
         alertCard.addView(ah);
         if (m.alerts.isEmpty()) {
-            TextView ok = theme.text("当前未检测到严重异常、存储故障或证书临界告警。", 13, false);
+            TextView ok = theme.text(m.partial ? "已返回的探测未发现告警，缺失部分暂无法判断。"
+                : "当前未检测到严重异常、存储故障或证书临界告警。", 13, false);
             ok.setTextColor(theme.muted);
             ok.setPadding(0, theme.dp(6), 0, 0);
             alertCard.addView(ok);
