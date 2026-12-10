@@ -63,8 +63,19 @@ public final class GodWidget extends AppWidgetProvider {
         if ((route.equals("tokens/tibo") || route.equals("tokens/tibo/alerts")) && "connected".equals(data.optString("status"))) remember(c, data.optJSONObject("upcoming"));
         else if (route.equals("tokens/quotas") && data.optJSONObject("tiboReset") != null) remember(c, data.optJSONObject("tiboReset"));
     }
+    /** Persist only the public fields used by status(), without retaining the full announcement. */
+    static String cacheProjection(JSONObject upcoming) {
+        if (upcoming == null) return "";
+        String kind = upcoming.optString("kind"), url = TiboChallenge.official(upcoming.opt("sourceUrl"));
+        if (url == null || !TiboChallenge.INTENT.contains(kind)) return "";
+        try {
+            JSONObject cache = new JSONObject().put("kind", kind).put("sourceUrl", url);
+            if (QuotaCalendar.instant(upcoming.opt("deadline")) > 0) cache.put("deadline", upcoming.opt("deadline"));
+            return cache.toString();
+        } catch (org.json.JSONException e) { return ""; }
+    }
     static void remember(Context c, JSONObject upcoming) {
-        prefs(c).edit().putString("upcoming", upcoming == null ? "" : upcoming.toString()).putLong("savedAt", System.currentTimeMillis()).apply();
+        prefs(c).edit().putString("upcoming", cacheProjection(upcoming)).putLong("savedAt", System.currentTimeMillis()).apply();
         refresh(c);
     }
 

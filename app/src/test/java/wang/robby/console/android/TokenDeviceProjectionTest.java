@@ -122,4 +122,66 @@ public final class TokenDeviceProjectionTest {
         assertEquals("", TokenDeviceProjection.omissionText(empty.byAccount.get("account-0")));
     }
 
+    @Test public void overviewRequiresASummaryObject() throws Exception {
+        for (Object invalid : new Object[] {null, JSONObject.NULL, "summary", 0, new JSONArray()}) {
+            JSONObject raw = response(1, 0, 0).put("summary", invalid);
+            assertNull("invalid overview summary: " + invalid, TokenDeviceProjection.parse(raw));
+        }
+    }
+
+    @Test public void overviewRejectsMissingOrMalformedCounts() throws Exception {
+        for (String field : new String[] {"accounts", "readyAccounts", "onlineDevices", "workingAgents", "workingSessions"}) {
+            for (Object invalid : invalidCounts()) {
+                JSONObject raw = response(1, 0, 0);
+                raw.getJSONObject("summary").put(field, invalid);
+                assertNull("invalid overview " + field + ": " + invalid, TokenDeviceProjection.parse(raw));
+            }
+        }
+    }
+
+    @Test public void everyAccountRequiresASummaryEvenWhenNotSelectedOrReady() throws Exception {
+        for (Object invalid : new Object[] {null, JSONObject.NULL, "summary", 0, new JSONArray()}) {
+            JSONObject raw = response(2, 0, 0);
+            raw.getJSONObject("byAccount").getJSONObject("account-1")
+                .put("status", "unavailable").put("summary", invalid);
+            assertNull("invalid account summary: " + invalid, TokenDeviceProjection.parse(raw, "account-0"));
+        }
+    }
+
+    @Test public void accountsRejectMissingOrMalformedCounts() throws Exception {
+        for (String field : new String[] {"onlineDevices", "workingAgents", "workingSessions"}) {
+            for (Object invalid : invalidCounts()) {
+                JSONObject raw = response(1, 0, 0);
+                raw.getJSONObject("byAccount").getJSONObject("account-0").getJSONObject("summary").put(field, invalid);
+                assertNull("invalid account " + field + ": " + invalid, TokenDeviceProjection.parse(raw));
+            }
+        }
+    }
+
+    private static Object[] invalidCounts() {
+        return new Object[] {null, JSONObject.NULL, "0", "2", -1, 0.5, 1.5, true,
+            new JSONObject(), new JSONArray(), (long) Integer.MAX_VALUE + 1};
+    }
+
+    @Test public void explicitNumericZeroAndLargestSupportedCountsRemainKnown() throws Exception {
+        TokenDeviceProjection.Model empty = TokenDeviceProjection.parse(response(0, 0, 0));
+        assertNotNull(empty);
+        assertEquals(0, empty.accounts);
+        assertEquals(0, empty.readyAccounts);
+        assertEquals(0, empty.onlineDevices);
+        assertEquals(0, empty.workingAgents);
+        assertEquals(0, empty.workingSessions);
+        TokenDeviceProjection.AccountDevices account = TokenDeviceProjection.parse(response(1, 0, 0)).byAccount.get("account-0");
+        assertEquals(0, account.onlineDevices);
+        assertEquals(0, account.workingAgents);
+        assertEquals(0, account.workingSessions);
+        JSONObject raw = response(1, 0, 0);
+        raw.getJSONObject("summary").put("workingSessions", (long) Integer.MAX_VALUE);
+        raw.getJSONObject("byAccount").getJSONObject("account-0").getJSONObject("summary")
+            .put("workingSessions", (long) Integer.MAX_VALUE);
+        TokenDeviceProjection.Model largest = TokenDeviceProjection.parse(raw);
+        assertEquals(Integer.MAX_VALUE, largest.workingSessions);
+        assertEquals(Integer.MAX_VALUE, largest.byAccount.get("account-0").workingSessions);
+    }
+
 }
