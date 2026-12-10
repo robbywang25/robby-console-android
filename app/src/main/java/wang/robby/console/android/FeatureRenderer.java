@@ -612,9 +612,12 @@ public final class FeatureRenderer {
         int total = 0, custom = 0; for (JSONObject n : rows(p, "cards")) { total++; if (Boolean.TRUE.equals(n.opt("customized"))) custom++; }
         u.metrics(u.card("卡片概览"), "卡片", String.valueOf(total), "自定义", String.valueOf(custom), "默认", String.valueOf(total - custom));
         LinearLayout g = u.list("卡片");
-        for (JSONObject n : rows(p, "cards")) u.item(g, s(n, "title"), flag(n, "customized", "自定义", "默认"), join(s(n, "description"), "更新 " + date(n, "updatedAt")));
+        for (JSONObject n : rows(p, "cards")) {
+            u.item(g, s(n, "title"), flag(n, "customized", "自定义", "默认"), join(s(n, "description"), "更新 " + date(n, "updatedAt")));
+            WechatPages.cardActions(u.context, (LinearLayout) g.getChildAt(g.getChildCount() - 1), n, s(n, "title"));
+        }
         empty(u, p, "cards", "暂无卡片");
-        u.explain("编辑、二维码和分享仍在网页管理端。");
+        u.explain("修改标题和描述请到网页管理端。");
     }
     /** Mirrors the 博客转公众号 web page: the account figures first, then created drafts and published articles. */
     private static void publishing(UI u, JSONObject p) {

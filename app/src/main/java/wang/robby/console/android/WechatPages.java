@@ -1,11 +1,18 @@
 package wang.robby.console.android;
 
 import android.content.Context;
+import android.content.Intent;
+import android.content.ActivityNotFoundException;
+import android.app.AlertDialog;
+import android.net.Uri;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Button;
+import android.widget.ImageView;
+import android.widget.Toast;
 import java.time.Instant;
 import java.util.List;
 import org.json.JSONObject;
@@ -13,6 +20,54 @@ import org.json.JSONObject;
 /** 微信消息: summary, daily report and the board. Conversation names stay on this page and the overview card. */
 final class WechatPages {
     private WechatPages() {}
+
+    /** Direct card actions; only a locally registered ID can create an external target. */
+    static void cardActions(Context ctx, LinearLayout row, JSONObject card, String title) {
+        Object value = card.opt("id");
+        String id = value instanceof String ? (String) value : null;
+        String url = WechatCardLinks.forCard(id);
+        if (url == null) return;
+        ConsoleTheme t = new ConsoleTheme(ctx);
+        LinearLayout actions = new LinearLayout(ctx);
+        actions.setPadding(t.dp(10), 0, t.dp(10), t.dp(6));
+        // Stack at large font sizes so the action names can wrap without shrinking.
+        actions.setOrientation(ctx.getResources().getConfiguration().fontScale >= 1.3f
+                ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        cardButton(ctx, t, actions, "打开", "用浏览器打开“" + title + "”", () -> {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE);
+            startCardActivity(ctx, intent, "没有找到可打开链接的浏览器");
+        });
+        cardButton(ctx, t, actions, "分享", "分享“" + title + "”的链接", () ->
+                startCardActivity(ctx, Intent.createChooser(WechatCardLinks.shareIntent(id), "分享卡片"), "没有找到可分享的应用"));
+        cardButton(ctx, t, actions, "二维码", "显示“" + title + "”的二维码", () -> {
+            LinearLayout body = new LinearLayout(ctx); body.setOrientation(LinearLayout.VERTICAL);
+            body.setPadding(t.dp(20), t.dp(12), t.dp(20), t.dp(12));
+            ImageView image = new ImageView(ctx);
+            image.setImageDrawable(new QrDrawable(WechatCardLinks.qr(id)));
+            image.setContentDescription(title + "的链接二维码，" + url);
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, t.dp(240));
+            body.addView(image, size);
+            TextView address = t.text(url, 14, false); address.setTextIsSelectable(true);
+            address.setPadding(0, t.dp(12), 0, 0); body.addView(address);
+            AlertDialog dialog = new AlertDialog.Builder(ctx).setTitle(title + " · 二维码")
+                    .setView(body).setPositiveButton("关闭", null).create();
+            dialog.show(); t.dialog(dialog);
+        });
+        row.addView(actions);
+    }
+
+    private static void cardButton(Context ctx, ConsoleTheme t, LinearLayout row, String label, String description, Runnable action) {
+        Button button = new Button(ctx); button.setText(label); t.button(button, false);
+        button.setMinHeight(t.dp(48)); button.setContentDescription(description);
+        button.setOnClickListener(v -> action.run());
+        row.addView(button, row.getOrientation() == LinearLayout.HORIZONTAL
+                ? new LinearLayout.LayoutParams(0, -2, 1) : new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private static void startCardActivity(Context ctx, Intent intent, String error) {
+        try { ctx.startActivity(intent); }
+        catch (ActivityNotFoundException e) { Toast.makeText(ctx, error, Toast.LENGTH_SHORT).show(); }
+    }
 
     static void render(Context ctx, LinearLayout root, JSONObject payload) {
         ConsoleTheme t = new ConsoleTheme(ctx);
