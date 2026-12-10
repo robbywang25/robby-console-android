@@ -55,7 +55,7 @@ final class ClipboardReveal {
         content.setBackground(theme.shape(theme.soft, 12)); body.addView(content, new LinearLayout.LayoutParams(-1, -2));
         TextView status = note(context, theme, "60 秒后自动隐藏");
         LinearLayout actions = new LinearLayout(context); actions.setPadding(0, dp(context, 8), 0, 0);
-        actions.addView(theme.button("复制", () -> { copy(context, text); status.setText("已复制到本机剪贴板 · 60 秒后自动隐藏"); }), new LinearLayout.LayoutParams(0, -2, 1));
+        actions.addView(theme.button("复制", () -> { status.setText(copyStatus(copy(context, text))); }), new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(0, -2, 1); hp.leftMargin = dp(context, 10);
         actions.addView(theme.button("立即隐藏", () -> fill(context, theme, body, id)), hp);
         body.addView(actions); body.addView(status);
@@ -63,12 +63,28 @@ final class ClipboardReveal {
         body.postDelayed(() -> { if (body.indexOfChild(content) >= 0) fill(context, theme, body, id); }, LIFETIME_MS);
     }
 
+    /** Returns false when the clipboard service is unavailable or rejects the write. */
+    interface ClipboardWriter { boolean write(String text); }
+
+    static boolean copy(ClipboardWriter writer, String text) {
+        try { return writer != null && writer.write(text); }
+        catch (RuntimeException unavailable) { return false; }
+    }
+
+    static String copyStatus(boolean copied) {
+        return copied ? "已复制到本机剪贴板 · 60 秒后自动隐藏"
+            : "复制失败，请重试或长按正文选择文字复制 · 60 秒后自动隐藏";
+    }
+
     /** Marked sensitive, so Android 13+ hides the text in its copy preview and keyboard suggestions. */
-    static void copy(Context context, String text) {
-        ClipboardManager manager = context.getSystemService(ClipboardManager.class); if (manager == null) return;
-        ClipData clip = ClipData.newPlainText("God 云剪贴板", text);
-        PersistableBundle extras = new PersistableBundle(); extras.putBoolean("android.content.extra.IS_SENSITIVE", true); clip.getDescription().setExtras(extras);
-        manager.setPrimaryClip(clip);
+    static boolean copy(Context context, String text) {
+        return copy(value -> {
+            ClipboardManager manager = context.getSystemService(ClipboardManager.class); if (manager == null) return false;
+            ClipData clip = ClipData.newPlainText("God 云剪贴板", value);
+            PersistableBundle extras = new PersistableBundle(); extras.putBoolean("android.content.extra.IS_SENSITIVE", true); clip.getDescription().setExtras(extras);
+            manager.setPrimaryClip(clip);
+            return true;
+        }, text);
     }
 
     private static TextView note(Context context, ConsoleTheme theme, String value) {

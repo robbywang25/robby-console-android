@@ -127,23 +127,24 @@ public final class LedgerActions {
         Spinner payer = picker("付款人",personLabels,selectedPayer);
         title("参与分摊的人"); List<CheckBox> selected = new ArrayList<>(); Set<String> oldParticipants = draft==null ? Set.of() : new HashSet<>(strings(draft.getJSONArray("participantPersonIds")));
         for (JSONObject p : people) { CheckBox box=new CheckBox(activity);box.setMinHeight(dp(48));box.setText(p.getString("displayName"));box.setChecked(oldParticipants.contains(p.getString("id")));body.addView(box);selected.add(box); }
-        String zone = draft == null ? ZoneId.systemDefault().getId() : draft.getString("paymentTimeZone");
-        String wall = "";
-        try { Instant instant=draft==null ? Instant.now() : Instant.parse(draft.getString("occurredAtUtc")); wall=DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.of(zone)).format(instant); } catch (RuntimeException ignored) { }
-        EditText time=input("付款当地时间 YYYY-MM-DD HH:mm",wall,InputType.TYPE_CLASS_DATETIME);
-        EditText timezone=input("付款时区",zone,InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        LedgerTimeProjection.Result paymentTime = LedgerTimeProjection.project(
+            draft == null ? Instant.now().toString() : draft.optString("occurredAtUtc", null),
+            draft == null ? ZoneId.systemDefault().getId() : draft.optString("paymentTimeZone", null));
+        EditText time=input("付款当地时间 YYYY-MM-DD HH:mm",paymentTime.wallTime,InputType.TYPE_CLASS_DATETIME);
+        EditText timezone=input("付款时区",paymentTime.timeZone,InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        if (!paymentTime.warning.isEmpty()) text(paymentTime.warning);
         EditText note=input("备注",draft==null ? "" : draft.getString("note"),InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         action("预览并确认", () -> {
+            final Instant utc;
+            try { utc = LedgerTimeProjection.parseInput(time.getText().toString(), timezone.getText().toString()); }
+            catch (DateTimeException invalidTime) { failure(paymentTime.inputError()); return; }
             check(currency.getSelectedItemPosition()>=0 && category.getSelectedItemPosition()>=0 && payer.getSelectedItemPosition()>0);
             String code=codes.get(currency.getSelectedItemPosition()); int digits=currencies.getJSONObject(currency.getSelectedItemPosition()).getInt("digits");
             String amountValue=amount.getText().toString().trim(); check(amountValue.matches("[0-9]{1,16}(\\.[0-9]{1,3})?"));
             BigDecimal value = new BigDecimal(amountValue); check(value.signum()>0 && value.scale()<=digits);
             JSONArray participants = new JSONArray(); for (int i=0;i<selected.size();i++) if(selected.get(i).isChecked())participants.put(people.get(i).getString("id"));
             check(participants.length()>0 && participants.length()<=12);
-            ZoneId z=ZoneId.of(timezone.getText().toString().trim());
-            LocalDateTime local=LocalDateTime.parse(time.getText().toString().trim(), DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(java.time.format.ResolverStyle.STRICT));
-            List<ZoneOffset> offsets=z.getRules().getValidOffsets(local); check(offsets.size()==1); // Reject DST gaps or ambiguous wall times.
-            Instant utc=local.toInstant(offsets.get(0)); String zoneId=z.getId();
+            String zoneId=ZoneId.of(timezone.getText().toString().trim()).getId();
             String location=zoneId.equals("Asia/Shanghai") ? "china" : zoneId.equals("Pacific/Auckland") ? "new-zealand" : Set.of("Australia/Melbourne","Australia/Sydney","Australia/Brisbane","Australia/Adelaide","Australia/Perth","Australia/Darwin","Australia/Hobart").contains(zoneId) ? "australia" : "other";
             JSONObject v=json("occurredAt",DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm").withZone(ZoneId.of("Pacific/Auckland")).format(utc),
                 "occurredAtUtc",DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC).format(utc),
