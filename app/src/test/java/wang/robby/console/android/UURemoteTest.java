@@ -1,6 +1,11 @@
 package wang.robby.console.android;
 
 import static org.junit.Assert.*;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
+import java.lang.reflect.Proxy;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.Test;
@@ -61,8 +66,66 @@ public final class UURemoteTest {
         List<UURemote.Device> back = UURemote.parseDevices(UURemote.serialize(two));
         assertEquals(2, back.size()); assertEquals("id2", back.get(1).id); assertEquals("书房", back.get(1).name); assertTrue(back.get(1).stale()); assertFalse(back.get(0).stale());
         assertEquals("电脑 2", UURemote.defaultName(two));
-        assertTrue(UURemote.parseDevices("not json").isEmpty());
-        assertTrue("rows without an id are dropped", UURemote.parseDevices("[{\"key\":\"a\"}]").isEmpty());
+    }
+    @Test public void validEmptyListsDifferFromCorruptSavedDevices() {
+        assertTrue("no preference is a first visit", UURemote.parseDevices(null).isEmpty());
+        assertTrue(UURemote.parseDevices("[]").isEmpty());
+        for (String corrupt : List.of("", "not json", "[", "{}", "null", "[] trailing", "[null]", "[42]", "[{\"key\":\"a\"}]", "[{\"key\":\"a\",\"id\":42}]",
+                "[{\"key\":\"a\",\"id\":\"one\"},{\"key\":\"b\"}]")) {
+            assertNull("corrupt list must not look empty or partly valid: " + corrupt, UURemote.parseDevices(corrupt));
+        }
+    }
+    @Test public void bindCallbackRereadsAndPreservesCorruptionInsteadOfSavingANewList() {
+        MemoryPreferences p = new MemoryPreferences();
+        p.values.put("devices", "[]");
+        assertTrue(UURemote.parseDevices((String) p.values.get("devices")).isEmpty());
+        // Storage became corrupt while UU's picker was in front.
+        String raw = "[{\"key\":\"old\",\"id\":\"saved\"},";
+        p.pending(raw);
+        UURemote.Result r = UURemote.receiveBind(p.prefs, UURemote.query("nonce=mine&anonymous_device_id=new-id"), 100);
+        assertNotNull(r); assertFalse(r.ok); assertEquals("local_devices_unreadable", r.code);
+        assertEquals("original preference is retained byte for byte", raw, p.values.get("devices"));
+        assertEquals(0, p.deviceWrites);
+        assertNull("callback is consumed even when storage is unreadable", UURemote.receiveBind(p.prefs, UURemote.query("nonce=mine&anonymous_device_id=new-id"), 100));
+    }
+    @Test public void bindCallbackSavesARealEmptyListNormally() {
+        MemoryPreferences p = new MemoryPreferences(); p.pending("[]");
+        UURemote.Result r = UURemote.receiveBind(p.prefs, UURemote.query("nonce=mine&anonymous_device_id=new-id"), 100);
+        assertTrue(r.ok); assertEquals("new", r.code); assertEquals(1, p.deviceWrites);
+        assertEquals("new-id", UURemote.parseDevices((String) p.values.get("devices")).get(0).id);
+    }
+    @Test public void staleRowActionsDoNotOverwriteCorruptStorage() {
+        MemoryPreferences p = new MemoryPreferences(); String raw = "not json"; p.values.put("devices", raw);
+        Context ctx = new ContextWrapper(null) {
+            @Override public SharedPreferences getSharedPreferences(String name, int mode) { return p.prefs; }
+        };
+        assertNull(UURemote.device(ctx, "old"));
+        UURemote.rename(ctx, "old", "新名字"); UURemote.remove(ctx, "old");
+        assertEquals(raw, p.values.get("devices")); assertEquals(0, p.deviceWrites);
+        assertFalse("binding must stop before opening another app", UURemote.bind(ctx, null));
+        assertFalse(p.values.containsKey("bindNonce"));
+    }
+    private static final class MemoryPreferences {
+        final Map<String, Object> values = new HashMap<>(); int deviceWrites;
+        final SharedPreferences.Editor editor = (SharedPreferences.Editor) Proxy.newProxyInstance(
+            SharedPreferences.Editor.class.getClassLoader(), new Class<?>[]{SharedPreferences.Editor.class}, (proxy, method, args) -> {
+                switch (method.getName()) {
+                    case "putString", "putLong" -> { values.put((String) args[0], args[1]); if ("devices".equals(args[0])) deviceWrites++; }
+                    case "remove" -> values.remove(args[0]);
+                    case "apply" -> { return null; }
+                    default -> throw new AssertionError(method.getName());
+                }
+                return proxy;
+            });
+        final SharedPreferences prefs = (SharedPreferences) Proxy.newProxyInstance(
+            SharedPreferences.class.getClassLoader(), new Class<?>[]{SharedPreferences.class}, (proxy, method, args) -> {
+                return switch (method.getName()) {
+                    case "getString", "getLong" -> values.getOrDefault(args[0], args[1]);
+                    case "edit" -> editor;
+                    default -> throw new AssertionError(method.getName());
+                };
+            });
+        void pending(String raw) { values.put("devices", raw); values.put("bindNonce", "mine"); values.put("bindAt", 100L); }
     }
     @Test public void rebindTakesOverTheStaleRowAndItsName() {
         List<UURemote.Device> before = List.of(new UURemote.Device("a", "id1", "书房", 10, "device_not_found", 30), new UURemote.Device("b", "id2", "公司", 20, "", 0));
