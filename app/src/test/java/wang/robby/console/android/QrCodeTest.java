@@ -1,6 +1,9 @@
 package wang.robby.console.android;
 
 import static org.junit.Assert.*;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 
 /** The device-login QR code must match a reference ISO 18004 encoder bit for bit (checked against python-qrcode). */
@@ -54,5 +57,58 @@ public final class QrCodeTest {
         assertEquals(0, QrCode.gfMultiply(0, 0x53)); assertEquals(0x53, QrCode.gfMultiply(1, 0x53)); assertEquals(0x1D, QrCode.gfMultiply(0x80, 2));
         StringBuilder long300 = new StringBuilder(); for (int i = 0; i < 300; i++) long300.append('x');
         try { QrCode.encode(long300.toString()); fail("longer than version 10 must be refused"); } catch (IllegalArgumentException expected) {}
+    }
+
+    @Test public void rejectsMasksOutsideTheDocumentedRange() {
+        for (int mask : new int[]{-2, 8, Integer.MIN_VALUE, Integer.MAX_VALUE}) {
+            assertThrows("mask " + mask, IllegalArgumentException.class,
+                    () -> QrCode.encode("https://god.robby.wang", mask));
+        }
+    }
+
+    @Test public void acceptsEveryDocumentedMask() {
+        for (int mask = 0; mask <= 7; mask++) {
+            assertEquals(mask, QrCode.encode("https://god.robby.wang", mask).mask);
+        }
+        assertTrue(QrCode.encode("https://god.robby.wang", -1).mask >= 0);
+    }
+
+    @Test public void byteCapacityIncludesUtf8AndVersionTenHeaders() {
+        assertEquals(10, QrCode.encode("x".repeat(213), 0).version);
+        assertThrows(IllegalArgumentException.class, () -> QrCode.encode("x".repeat(214)));
+        assertEquals(10, QrCode.encode("中".repeat(71), 0).version);
+        assertThrows(IllegalArgumentException.class, () -> QrCode.encode("中".repeat(72)));
+        assertEquals(10, QrCode.encode("😀".repeat(53) + "x", 0).version);
+        assertThrows(IllegalArgumentException.class, () -> QrCode.encode("😀".repeat(54)));
+    }
+
+    @Test public void rejectsOversizedTextBeforeAllocatingUtf8() throws Exception {
+        // The input alone fits this heap; a second full-size UTF-8 array does not.
+        String classpath = new File(QrCode.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+                + File.pathSeparator
+                + new File(QrCodeTest.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        Process process = new ProcessBuilder(new File(System.getProperty("java.home"), "bin/java").toString(),
+                "-Xmx32m", "-XX:+UseSerialGC", "-cp", classpath, OversizedInputProbe.class.getName())
+                .redirectErrorStream(true).start();
+        try {
+            assertTrue("bounded-heap probe timed out", process.waitFor(20, TimeUnit.SECONDS));
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(output, 0, process.exitValue());
+            assertTrue(output, output.contains("rejected oversized input"));
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
+    public static final class OversizedInputProbe {
+        public static void main(String[] args) {
+            String text = "x".repeat(20_000_000);
+            try {
+                QrCode.encode(text);
+                throw new AssertionError("oversized input was accepted");
+            } catch (IllegalArgumentException expected) {
+                System.out.println("rejected oversized input");
+            }
+        }
     }
 }

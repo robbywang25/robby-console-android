@@ -15,11 +15,16 @@ final class QrCode {
     private static final int[] ECC_PER_BLOCK = {-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26};
     private static final int[] BLOCKS = {-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5};
     private static final int FORMAT_M = 0;
+    // Version 10 byte mode needs 4 mode bits and a 16-bit byte count before the payload.
+    private static final int MAX_DATA_BYTES = (dataCodewords(10) * 8 - 4 - 16) / 8;
 
     /** Encodes {@code text} as UTF-8 in the smallest version that fits, or throws when it is longer than version 10 holds. */
     static QrCode encode(String text) { return encode(text, -1); }
     /** As {@link #encode(String)} with a fixed mask 0-7, or -1 to choose by penalty. */
     static QrCode encode(String text, int fixedMask) {
+        if (fixedMask < -1 || fixedMask > 7) throw new IllegalArgumentException("invalid mask");
+        // UTF-8 uses at least one byte per UTF-16 code unit, including replacement of unpaired surrogates.
+        if (text.length() > MAX_DATA_BYTES) throw new IllegalArgumentException("text too long");
         byte[] data = text.getBytes(StandardCharsets.UTF_8);
         for (int v = 1; v <= 10; v++) {
             int capacityBits = dataCodewords(v) * 8, countBits = v <= 9 ? 8 : 16;
