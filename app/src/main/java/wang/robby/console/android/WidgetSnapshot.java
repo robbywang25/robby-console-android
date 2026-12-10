@@ -115,20 +115,29 @@ final class WidgetSnapshot {
         }
         return wrap(out);
     }
-    /** 运行状态: sites online of those known, and how many sites or upstreams are down; null when the summary is missing. */
+    /** 运行状态: complete, consistent counts only; null preserves the previous widget reading and its time. */
     static JSONObject status(JSONObject overview) {
         JSONObject s = overview == null ? null : overview.optJSONObject("status");
         JSONObject sum = s == null ? null : s.optJSONObject("summary");
         if (sum == null) return null;
-        int online = 0, total = 0, issues = 0;
+        long online = 0, total = 0, issues = 0;
         for (String k : new String[]{"public", "private"}) {
-            int on = sum.optInt(k + "Online", -1), known = sum.optInt(k + "Known", -1), all = sum.optInt(k + "Total", -1);
-            if (on < 0 || all < 0) return null;
-            online += on; total += all; if (known >= on) issues += known - on;
+            int on = statusCount(sum, k + "Online"), known = statusCount(sum, k + "Known"), all = statusCount(sum, k + "Total");
+            if (on < 0 || known < on || all < known) return null;
+            online += on; total += all; issues += known - on;
         }
-        int upOk = sum.optInt("upstreamOperational", -1), upAll = sum.optInt("upstreamTotal", -1);
-        if (upOk >= 0 && upAll >= upOk) issues += upAll - upOk;
+        int upOk = statusCount(sum, "upstreamOperational"), upAll = statusCount(sum, "upstreamTotal");
+        if (upOk < 0 || upAll < upOk) return null;
+        issues += upAll - upOk;
+        // RemoteViews reads these values as ints; never let addition wrap into a healthy-looking count.
+        if (online > Integer.MAX_VALUE || total > Integer.MAX_VALUE || issues > Integer.MAX_VALUE) return null;
         JSONObject out = new JSONObject(); put(out, "online", online); put(out, "total", total); put(out, "issues", issues); return out;
+    }
+    private static int statusCount(JSONObject sum, String key) {
+        Object raw = sum.opt(key);
+        if (!(raw instanceof Number)) return -1;
+        double value = ((Number) raw).doubleValue();
+        return Double.isFinite(value) && value >= 0 && value <= Integer.MAX_VALUE && value == Math.rint(value) ? (int) value : -1;
     }
     /** 微信消息: today's count and the last seven days' daily average from a valid digest; no conversation names. */
     static JSONObject wechat(JSONObject envelope) {

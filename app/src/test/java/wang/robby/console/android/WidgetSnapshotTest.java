@@ -135,6 +135,61 @@ public final class WidgetSnapshotTest {
         assertFalse("no site names", s.toString().contains("博客"));
         assertNull(WidgetSnapshot.status(new JSONObject()));
     }
+    private static JSONObject statusSummary() throws Exception {
+        return new JSONObject().put("publicOnline", 2).put("publicKnown", 3).put("publicTotal", 4)
+            .put("privateOnline", 5).put("privateKnown", 6).put("privateTotal", 7)
+            .put("upstreamOperational", 1).put("upstreamTotal", 2);
+    }
+    private static JSONObject statusSnapshot(JSONObject summary) throws Exception {
+        return WidgetSnapshot.status(new JSONObject().put("status", new JSONObject().put("summary", summary)));
+    }
+    @Test public void statusRejectsMissingKnownCounts() throws Exception {
+        for (String key : new String[]{"publicKnown", "privateKnown"}) {
+            JSONObject sum = statusSummary(); sum.remove(key);
+            assertNull(key, statusSnapshot(sum));
+        }
+    }
+    @Test public void statusRejectsNullKnownCounts() throws Exception {
+        for (String key : new String[]{"publicKnown", "privateKnown"})
+            assertNull(key, statusSnapshot(statusSummary().put(key, JSONObject.NULL)));
+    }
+    @Test public void statusRejectsNonNumericKnownCounts() throws Exception {
+        for (String key : new String[]{"publicKnown", "privateKnown"})
+            assertNull(key, statusSnapshot(statusSummary().put(key, "unknown")));
+    }
+    @Test public void statusRejectsMissingNullAndNonNumericCounts() throws Exception {
+        for (String key : new String[]{"publicOnline", "publicKnown", "publicTotal", "privateOnline", "privateKnown", "privateTotal", "upstreamOperational", "upstreamTotal"}) {
+            JSONObject missing = statusSummary(); missing.remove(key);
+            assertNull("missing " + key, statusSnapshot(missing));
+            for (Object invalid : new Object[]{JSONObject.NULL, "unknown", "3", true, new JSONObject(), 1.5, 4294967296L})
+                assertNull(key + " = " + invalid, statusSnapshot(statusSummary().put(key, invalid)));
+        }
+    }
+    @Test public void statusRejectsContradictoryOrNegativeCounts() throws Exception {
+        for (String prefix : new String[]{"public", "private"}) {
+            for (int[] counts : new int[][]{{-1, 0, 1}, {0, -1, 1}, {0, 0, -1}, {2, 1, 3}, {1, 3, 2}, {3, 2, 1}}) {
+                JSONObject sum = statusSummary().put(prefix + "Online", counts[0]).put(prefix + "Known", counts[1]).put(prefix + "Total", counts[2]);
+                assertNull(prefix + " " + java.util.Arrays.toString(counts), statusSnapshot(sum));
+            }
+        }
+        for (int[] counts : new int[][]{{-1, 1}, {0, -1}, {3, 2}})
+            assertNull("upstream " + java.util.Arrays.toString(counts), statusSnapshot(statusSummary().put("upstreamOperational", counts[0]).put("upstreamTotal", counts[1])));
+    }
+    @Test public void completeStatusKeepsUnknownSitesSeparateFromIssuesAndAcceptsZero() throws Exception {
+        JSONObject snap = statusSnapshot(statusSummary());
+        assertEquals(7, snap.getInt("online")); assertEquals(11, snap.getInt("total")); assertEquals(3, snap.getInt("issues"));
+        JSONObject empty = statusSummary();
+        java.util.Iterator<String> keys = empty.keys();
+        while (keys.hasNext()) empty.put(keys.next(), 0);
+        snap = statusSnapshot(empty);
+        assertEquals(0, snap.getInt("online")); assertEquals(0, snap.getInt("total")); assertEquals(0, snap.getInt("issues"));
+    }
+    @Test public void statusRejectsTotalsThatWouldOverflowTheWidgetCounters() throws Exception {
+        JSONObject sum = statusSummary();
+        for (String prefix : new String[]{"public", "private"})
+            sum.put(prefix + "Online", Integer.MAX_VALUE).put(prefix + "Known", Integer.MAX_VALUE).put(prefix + "Total", Integer.MAX_VALUE);
+        assertNull(statusSnapshot(sum));
+    }
     @Test public void wechatKeepsTodayAndTheWeeklyAverageOnly() throws Exception {
         JSONObject envelope = WechatDigest.exampleResponse(Instant.ofEpochMilli(NOW));
         JSONObject s = WidgetSnapshot.wechat(envelope);
