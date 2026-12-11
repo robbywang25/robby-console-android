@@ -50,17 +50,51 @@ final class ClipboardReveal {
 
     private static void shown(Context context, ConsoleTheme theme, LinearLayout body, String id, String text) {
         body.removeAllViews();
-        TextView content = theme.text(text.isEmpty() ? "（空白内容）" : text, 15, false); content.setTextColor(theme.ink);
+        boolean empty = text.isEmpty();
+        TextView content = theme.text(empty ? "（空白内容）" : text, 15, false); content.setTextColor(theme.ink);
         content.setTypeface(Typeface.MONOSPACE); content.setTextIsSelectable(true); content.setPadding(dp(context, 12), dp(context, 10), dp(context, 12), dp(context, 10));
-        content.setBackground(theme.shape(theme.soft, 12)); body.addView(content, new LinearLayout.LayoutParams(-1, -2));
+        content.setBackground(theme.shape(theme.soft, 12));
+        Lifetime hide = new Lifetime(
+            () -> { if (body.indexOfChild(content) >= 0) fill(context, theme, body, id); },
+            () -> content.setText(""), callback -> body.removeCallbacks(callback));
+        content.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {}
+            @Override public void onViewDetachedFromWindow(View view) {
+                hide.detach();
+            }
+        });
+        body.addView(content, new LinearLayout.LayoutParams(-1, -2));
         TextView status = note(context, theme, "60 秒后自动隐藏");
         LinearLayout actions = new LinearLayout(context); actions.setPadding(0, dp(context, 8), 0, 0);
-        actions.addView(theme.button("复制", () -> { status.setText(copyStatus(copy(context, text))); }), new LinearLayout.LayoutParams(0, -2, 1));
+        actions.addView(theme.button("复制", () -> { status.setText(copyStatus(copy(context, empty ? "" : content.getText().toString()))); }), new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(0, -2, 1); hp.leftMargin = dp(context, 10);
         actions.addView(theme.button("立即隐藏", () -> fill(context, theme, body, id)), hp);
         body.addView(actions); body.addView(status);
         // Hide again after the lifetime unless this same reveal was already hidden or replaced.
-        body.postDelayed(() -> { if (body.indexOfChild(content) >= 0) fill(context, theme, body, id); }, LIFETIME_MS);
+        body.postDelayed(hide, LIFETIME_MS);
+    }
+
+    /** Owns reveal cleanup without retaining another copy of the sensitive text. */
+    static final class Lifetime implements Runnable {
+        private final Runnable hide;
+        private final Runnable clear;
+        private final Consumer<Runnable> cancel;
+        private boolean detached;
+
+        Lifetime(Runnable hide, Runnable clear, Consumer<Runnable> cancel) {
+            this.hide = hide;
+            this.clear = clear;
+            this.cancel = cancel;
+        }
+
+        @Override public void run() { if (!detached) hide.run(); }
+
+        void detach() {
+            if (detached) return;
+            detached = true;
+            clear.run();
+            cancel.accept(this);
+        }
     }
 
     /** Returns false when the clipboard service is unavailable or rejects the write. */
