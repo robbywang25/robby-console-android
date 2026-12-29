@@ -183,7 +183,7 @@ final class GodWidgets {
                 if (note) { v.setTextViewText(id[2], data == null ? "打开 God 后显示" : "没有已接入的账号"); tint(v, id[2], R.color.widget_muted); v.setTextViewText(id[3], ""); v.setTextViewText(id[4], ""); v.setViewVisibility(id[5], View.GONE); v.setViewVisibility(id[1], View.GONE); }
                 continue;
             }
-            boolean fresh = WidgetSnapshot.fresh(row) && !stale; int level = WidgetSnapshot.level(row);
+            boolean fresh = WidgetSnapshot.fresh(row, now) && !stale; int level = WidgetSnapshot.level(row);
             v.setViewVisibility(id[0], View.VISIBLE); v.setTextViewText(id[2], WidgetSnapshot.label(row, grid)); v.setTextViewText(id[3], wide && !grid ? WidgetSnapshot.resetNote(row, zone, now) : ""); v.setTextViewText(id[4], WidgetSnapshot.value(row));
             v.setViewVisibility(id[1], View.VISIBLE); tint(v, id[1], kindColor(row.optString("kind")));
             if (grid) { v.setTextViewTextSize(id[2], android.util.TypedValue.COMPLEX_UNIT_SP, 12); v.setTextViewTextSize(id[4], android.util.TypedValue.COMPLEX_UNIT_SP, 13); }
@@ -191,7 +191,7 @@ final class GodWidgets {
             int color = !fresh || level < 0 ? R.color.widget_faint : level == 2 ? R.color.widget_alert : level == 1 ? R.color.widget_warn : R.color.widget_ok;
             tint(v, id[2], stale ? R.color.widget_muted : R.color.widget_ink); tint(v, id[4], !fresh || level < 0 ? R.color.widget_faint : level == 2 ? R.color.widget_alert : R.color.widget_ink);
             v.setViewVisibility(id[5], level < 0 ? View.GONE : View.VISIBLE);
-            if (level >= 0) { v.setProgressBar(id[5], 100, (int) Math.max(2, Math.min(100, row.optLong("percent"))), false); if (Build.VERSION.SDK_INT >= 31) v.setColorStateList(id[5], "setProgressTintList", color); }
+            if (level >= 0) { v.setProgressBar(id[5], 10000, WidgetSnapshot.progress(row), false); if (Build.VERSION.SDK_INT >= 31) v.setColorStateList(id[5], "setProgressTintList", color); }
             said.append("，").append(WidgetSnapshot.tokenLine(row, zone, now));
         }
         if (more > 0) said.append("，另有 ").append(more).append(" 个账号放不下");

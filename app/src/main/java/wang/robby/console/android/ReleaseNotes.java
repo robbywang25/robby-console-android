@@ -15,6 +15,10 @@ final class ReleaseNotes {
         Entry(String version, String date, String headline, String... items) { this.version = version; this.date = date; this.headline = headline; this.items = List.of(items); }
     }
     static final List<Entry> ALL = List.of(
+        new Entry("0.52.2", "2026-12-29", "额度显示和耗尽时间更准确",
+            "余额不会被进位显示成满额，微小余量与真正的零分开显示。",
+            "看板和小组件按实际余额显示提醒颜色，小组件刷新时也会核对来源时间。",
+            "预计剩余时间会随时间递减。超过预计耗尽时刻后隐藏旧预测，保留原始读数。"),
         new Entry("0.52.1", "2026-12-01", "看清 Codex 套餐与点数许可",
             "看板分别显示可用路径和 Points 余额，只在明确获准时提示预计使用 Points。",
             "额度记录过期后保留上次余额和重置卡，等待新读数确认使用路径。",

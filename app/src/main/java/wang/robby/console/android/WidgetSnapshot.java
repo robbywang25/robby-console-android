@@ -70,7 +70,11 @@ final class WidgetSnapshot {
             put(row, "name", count.get(key) > 1 ? name + " " + n : name);
             if (!who.isEmpty()) put(row, "account", who);
             put(row, "kind", TokensModel.section(a));
-            put(row, "percent", min == null ? JSONObject.NULL : (Object) Math.round(min));
+            put(row, "percent", min == null ? JSONObject.NULL : min);
+            // Restrict the current-reading colour to this source's actual validity.
+            // Store just the deadline, never the raw account or supplier response.
+            put(row, "validFrom", TokensModel.readingValidFrom(a));
+            put(row, "validUntil", TokensModel.readingValidUntil(a));
             put(row, "fresh", fresh);
             if (!fresh) put(row, "state", TokensModel.status(status));
             put(row, "resetAt", paused || periods.isEmpty() ? 0L : instant(periods.get(0).window.opt("resetsAt")));
@@ -174,7 +178,7 @@ final class WidgetSnapshot {
     }
     /** 「Claude · robby  72% · 14:30 重置」, the reset written as a clock time so the widget never needs to tick. */
     static String tokenLine(JSONObject row, ZoneId zone, long now) {
-        String name = label(row, false), pct = row.isNull("percent") ? row.optString("state", "暂无读数") : (fresh(row) ? "" : "上次 ") + row.optLong("percent") + "%";
+        String name = label(row, false), pct = row.isNull("percent") ? row.optString("state", "暂无读数") : (fresh(row, now) ? "" : "上次 ") + value(row);
         long reset = row.optLong("resetAt");
         return name + "  " + pct + (reset > now ? " · " + when(reset, zone, now) + " 重置" : "");
     }
@@ -192,7 +196,21 @@ final class WidgetSnapshot {
     /** Whether the account's own reading is current; snapshots from 0.35 have no flag and count as current. */
     static boolean fresh(JSONObject row) { return row.optBoolean("fresh", true); }
     /** The short value for an account: 「64%」, or its status (待授权, 待更新…) when there is no percent. */
-    static String value(JSONObject row) { return row.isNull("percent") ? row.optString("state", "—") : row.optLong("percent") + "%"; }
+    static String value(JSONObject row) {
+        Object value = row.opt("percent");
+        if (!(value instanceof Number)) return row.optString("state", "—");
+        return TokensModel.compactPercent(((Number) value).doubleValue());
+    }
+    static boolean fresh(JSONObject row, long now) {
+        // Older snapshots did not carry a deadline. Their existing outer age guard still applies.
+        return fresh(row) && (!row.has("validFrom") || now >= row.optLong("validFrom",Long.MAX_VALUE))
+            && (!row.has("validUntil") || now <= row.optLong("validUntil",0));
+    }
+    static int progress(JSONObject row) {
+        double value = row.optDouble("percent", Double.NaN);
+        if (!Double.isFinite(value) || value <= 0 || value > 100) return 0;
+        return Math.max(1, java.math.BigDecimal.valueOf(value).movePointRight(2).intValue());
+    }
     static boolean low(JSONObject row) { return !row.isNull("percent") && row.optLong("percent") < LOW; }
     /** The bar colour band: 2 for under 20% left, 1 for under 50%, 0 otherwise, -1 when there is no reading. */
     static int level(JSONObject row) { if (row.isNull("percent")) return -1; long p = row.optLong("percent"); return p < LOW ? 2 : p < 50 ? 1 : 0; }

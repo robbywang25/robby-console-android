@@ -18,6 +18,7 @@ public final class WidgetSnapshotTest {
     private static JSONObject account(String id, String product, double left, long resetAt) throws Exception {
         JSONObject w = new JSONObject().put("id", "w-" + id).put("label", "每周").put("remainingPercent", left).put("resetsAt", Instant.ofEpochMilli(resetAt).toString());
         return new JSONObject().put("id", id).put("product", product).put("status", "connected").put("lastSuccessAt", Instant.ofEpochMilli(NOW - 60_000L).toString())
+            .put("sourceCollectedAt", Instant.ofEpochMilli(NOW - 60_000L).toString())
             .put("profile", new JSONObject().put("email", id + "@example.com")).put("windows", new JSONArray().put(w));
     }
     private static JSONObject quotas() throws Exception {

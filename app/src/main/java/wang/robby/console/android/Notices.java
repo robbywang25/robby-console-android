@@ -95,12 +95,12 @@ final class Notices {
                 boolean refilled = known && (r > last + 5 || resets > lastResets + 60_000L);
                 // 额度即将用完: once per quota period, when it first reaches the line.
                 if (s.has(LOW) && r <= s.low && !(e.optLong("lowFor", Long.MIN_VALUE) == resets) && (!known || last > s.low || refilled)) {
-                    out.add(new Notice("low:" + key + ":" + resets, LOW, name + " " + windowName(w) + "只剩 " + fmt(r) + "%", resets > now ? "将在 " + TokensModel.countdown(resets, now) + "后重置。" : "重置时间未提供。", "tokens"));
+                    out.add(new Notice("low:" + key + ":" + resets, LOW, name + " " + windowName(w) + "只剩 " + TokensModel.number(r) + "%", resets > now ? "将在 " + TokensModel.countdown(resets, now) + "后重置。" : "重置时间未提供。", "tokens"));
                     put(e, "lowFor", resets);
                 }
                 // 额度已重置: only for day-or-longer quotas that were noticeably used, so 5 小时 refills stay quiet.
                 if (s.has(RESET) && refilled && period(w) >= 86_400_000L && last <= 70)
-                    out.add(new Notice("reset:" + key + ":" + resets, RESET, name + " " + windowName(w) + "已重置", "现在剩 " + fmt(r) + "%" + (resets > now ? "，下次重置在 " + TokensModel.countdown(resets, now) + "后" : "") + "。", "tokens"));
+                    out.add(new Notice("reset:" + key + ":" + resets, RESET, name + " " + windowName(w) + "已重置", "现在剩 " + TokensModel.number(r) + "%" + (resets > now ? "，下次重置在 " + TokensModel.countdown(resets, now) + "后" : "") + "。", "tokens"));
                 if (w == main) daily(out, e, s, key, name, w, r, last, known, refilled, today);
                 put(e, "last", r); put(e, "resetsAt", resets); put(e, "seenAt", now);
             }
@@ -131,7 +131,7 @@ final class Notices {
         put(e, "day", today); put(e, "last", left); put(e, "base", base); put(e, "used", used); put(e, "fired", fired); put(e, "seenAt", now);
         if (s.has(CREDITS) && !fired && used >= s.credits) {
             out.add(new Notice("credits:" + a.optString("id") + ":" + today, CREDITS, name + " 今天已用掉 " + fmt(Math.floor(used)) + " 点积分",
-                "超过你设的每日 " + s.credits + " 点提醒线，现在剩 " + fmt(left) + " 点。", "tokens"));
+                "超过你设的每日 " + s.credits + " 点提醒线，现在剩 " + TokensModel.number(left) + " 点。", "tokens"));
             put(e, "fired", true);
         }
     }
@@ -140,7 +140,7 @@ final class Notices {
         if (known && today.equals(e.optString("day"))) used += refilled ? Math.max(0, 100 - r) : Math.max(0, last - r);
         put(e, "day", today); put(e, "used", used); put(e, "fired", fired);
         if (s.has(DAILY) && !fired && used >= s.daily) {
-            out.add(new Notice("daily:" + key + ":" + today, DAILY, name + " 今天已用掉 " + fmt(Math.floor(used)) + "%" + windowName(w), "超过你设的每日 " + s.daily + "% 提醒线，现在剩 " + fmt(r) + "%。", "tokens"));
+            out.add(new Notice("daily:" + key + ":" + today, DAILY, name + " 今天已用掉 " + fmt(Math.floor(used)) + "%" + windowName(w), "超过你设的每日 " + s.daily + "% 提醒线，现在剩 " + TokensModel.number(r) + "%。", "tokens"));
             put(e, "fired", true);
         }
     }

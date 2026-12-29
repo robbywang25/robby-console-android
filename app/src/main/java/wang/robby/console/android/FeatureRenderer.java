@@ -171,7 +171,7 @@ public final class FeatureRenderer {
             case "clipboard": u.big(String.valueOf(arr(p, "items").length()), "条剪贴内容 · 来源 " + source(obj(p, "sourceStatus"))); break;
             case "tokens": {
                 // One row per connected account, including catalog visibility/numbering parity.
-                long now = System.currentTimeMillis(); java.text.DecimalFormat whole = new java.text.DecimalFormat("0");
+                long now = System.currentTimeMillis();
                 Map<String, JSONObject> catalogByID = TokenAccountOrder.catalogEntries(p);
                 List<JSONObject> accounts = tokenAccounts(p); Set<String> hidden = Dashboard.hiddenTokens(context); boolean anyHidden = false; List<String[]> rowsShown = new ArrayList<>();
                 for (JSONObject a : accounts) if (a != null && TokensModel.shownOnPage(a, catalogByID.get(a.optString("id"))) && hidden.contains(a.optString("id"))) anyHidden = true;
@@ -197,7 +197,7 @@ public final class FeatureRenderer {
                     else for (int i = 0; i < periods.size(); i++) { TokensModel.Period pd = periods.get(i); Double pc = TokensModel.remaining(pd.window); if (pc == null) continue;
                         String prefix = (!fresh && i == 0 ? "上次 " : "") + (pd.label == null ? "" : pd.label);
                         if (!prefix.isEmpty()) { TextView l = u.text(prefix, 11, false); l.setPadding(u.dp(10), 0, u.dp(3), 0); r.addView(l); }
-                        TextView val = u.text(whole.format(pc) + "%", 14, true); if (TokensModel.isCollectionPaused(a)) val.setTextColor(u.theme.muted); if (prefix.isEmpty()) val.setPadding(u.dp(10), 0, 0, 0); r.addView(val); }
+                        TextView val = u.text(TokensModel.compactPercent(pc), 14, true); if (TokensModel.isCollectionPaused(a)) val.setTextColor(u.theme.muted); if (prefix.isEmpty()) val.setPadding(u.dp(10), 0, 0, 0); r.addView(val); }
                     shell.addView(r);
                     if (TokensModel.isCollectionPaused(a) && min != null) { TextView state = u.text("已关闭采集", 11, false); state.setTextColor(u.theme.muted); state.setPadding(u.dp(15), u.dp(2), 0, 0); shell.addView(state); }
                     // A ten-cell meter per window under the name, one cell per 10%; Claude labels its 5-hour and weekly rows.

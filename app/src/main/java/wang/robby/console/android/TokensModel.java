@@ -65,7 +65,7 @@ final class TokensModel {
         if (credits != null) {
             Object left = credits.opt("remaining");
             if (Boolean.TRUE.equals(credits.opt("unlimited"))) parts.add("Points 不限量");
-            else if (left instanceof Number) parts.add("Points " + new java.text.DecimalFormat("#,##0.#").format(((Number) left).doubleValue()));
+            else if (left instanceof Number) parts.add("Points " + number(((Number) left).doubleValue()));
         }
         String cards = cardsPart(account, now, zone); if (cards != null) parts.add(cards);
         if (parts.isEmpty()) return null;
@@ -117,7 +117,12 @@ final class TokensModel {
     }
     /** How long the Token cards and page wait before reading again: the server's refreshAfterSeconds within 15 s – 5 min, else 30 s. */
     static long refreshMs(JSONObject data) { int s = data == null ? 30 : data.optInt("refreshAfterSeconds", 30); return Math.max(15, Math.min(300, s <= 0 ? 30 : s)) * 1000L; }
-    static Double remaining(JSONObject window) { Object v = window.opt("remainingPercent"); return v instanceof Number ? ((Number) v).doubleValue() : null; }
+    static Double remaining(JSONObject window) {
+        Object v = window.opt("remainingPercent");
+        if (!(v instanceof Number) || window.optBoolean("unlimited", false)) return null;
+        double amount = ((Number) v).doubleValue();
+        return Double.isFinite(amount) && amount >= 0 && amount <= 100 ? amount : null;
+    }
     private static JSONObject find(List<JSONObject> windows, Set<String> ids, Set<String> labels) {
         for (JSONObject w : windows) if (ids.contains(String.valueOf(w.opt("id")))) return w;
         for (JSONObject w : windows) if (labels.contains(String.valueOf(w.opt("label")).replaceAll("\\s", ""))) return w;
@@ -385,9 +390,24 @@ final class TokensModel {
         if (!"codex".equals(account.opt("product"))) return account.optString("status");
         return effectiveStatus(account, now);
     }
-    private static boolean recent(Object timestamp, long now) {
-        long seen = at(timestamp);
-        return seen >= 0 && now - seen <= 120_000L && seen <= now + 60_000L;
+    // Persist only these time boundaries in a widget row, without account identifiers.
+    static long readingValidFrom(JSONObject a) {
+        long latest = at(a.opt("lastSuccessAt"));
+        if ("codex".equals(a.opt("product"))) latest = Math.max(latest, at(a.opt("sourceCollectedAt")));
+        return latest < 0 ? Long.MAX_VALUE : latest - 60_000L;
+    }
+    static long readingValidUntil(JSONObject a) {
+        long oldest = at(a.opt("lastSuccessAt"));
+        boolean codex = "codex".equals(a.opt("product"));
+        if (codex) oldest = Math.min(oldest, at(a.opt("sourceCollectedAt")));
+        if (oldest < 0 || oldest > Long.MAX_VALUE - 120_000L) return -1;
+        long end = oldest + 120_000L;
+        for (JSONObject w : windows(a)) {
+            if (codex && "reserve".equals(w.opt("quotaGroup"))) continue;
+            long reset = at(w.opt("resetsAt"));
+            if (reset >= 0) end = Math.min(end, reset - 1);
+        }
+        return end;
     }
     /** Shared board/detail freshness: Codex also needs a recent source reading, independently of collection success. */
     static String effectiveStatus(JSONObject a, long now) {
@@ -395,16 +415,21 @@ final class TokensModel {
         String s = String.valueOf(a.opt("status"));
         if (!List.of("connected", "stale", "needs_auth", "unavailable", "not_configured").contains(s)) return "unavailable";
         if (!s.equals("connected")) return s;
-        if (!recent(a.opt("lastSuccessAt"), now)) return "stale";
-        if ("codex".equals(a.opt("product")) && !recent(a.opt("sourceCollectedAt"), now)) return "stale";
-        for (JSONObject w : windows(a)) {
-            if ("codex".equals(a.opt("product")) && "reserve".equals(w.opt("quotaGroup"))) continue;
-            long reset = at(w.opt("resetsAt"));
-            if (reset >= 0 && reset <= now) return "stale";
-        }
+        if (now < readingValidFrom(a) || now > readingValidUntil(a)) return "stale";
         return s;
     }
-    static String number(double v) { return new java.text.DecimalFormat("#,##0.##").format(v); }
+    // Only balances use downward rounding. Keep costs and burn rates independent.
+    static String number(double v) {
+        if (!Double.isFinite(v) || v < 0) return "—";
+        if (v == 0) return "0";
+        if (v < 0.01) return "<0.01";
+        java.text.DecimalFormat f = new java.text.DecimalFormat("#,##0.##");
+        return f.format(java.math.BigDecimal.valueOf(v).setScale(2, java.math.RoundingMode.DOWN));
+    }
+    static String compactPercent(double v) {
+        if (!Double.isFinite(v) || v < 0 || v > 100) return "—";
+        return (v > 0 && v < 1 ? "<1" : Integer.toString((int) v)) + "%";
+    }
     private static JSONObject mainWindow(JSONObject a) {
         for (JSONObject w : windows(a)) if ("default".equals(w.opt("quotaGroup"))) return w;
         List<JSONObject> all = windows(a); return all.isEmpty() ? null : all.get(0);

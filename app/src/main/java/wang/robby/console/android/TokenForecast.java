@@ -72,8 +72,21 @@ final class TokenForecast {
         String reason = insights == null ? null : nonEmpty(insights.optString("reason", ""));
 
         if (etaAt > 0 || burn != null || paceStatus != null) {
-            if (mins == null && etaAt > nowMs) mins = Math.max(0L, (etaAt - nowMs) / 60_000L);
-            if (beforeReset == null && etaAt > 0 && resetsAt > nowMs) beforeReset = etaAt < resetsAt;
+            if (etaAt > 0 && etaAt <= nowMs) {
+                // The measurement is still useful, but an expired estimate must
+                // not be revived by a cached relative duration or a fitted trend.
+                mins = null;
+                beforeReset = null;
+            } else if (etaAt > nowMs) {
+                long byDeadline = (etaAt - nowMs) / 60_000L;
+                if (mins != null && mins > 0) {
+                    long observed = optInstant(account.opt("lastSuccessAt"));
+                    long elapsed = observed > 0 && observed <= nowMs ? (nowMs - observed) / 60_000L : 0;
+                    mins = Math.max(0L, mins - elapsed);
+                }
+                mins = mins == null ? byDeadline : Math.min(mins, byDeadline);
+                if (beforeReset == null && resetsAt > nowMs) beforeReset = etaAt < resetsAt;
+            }
             return new Result("server", burn, unit, mins, etaAt, beforeReset, resetsAt, paceStatus, paceDiff, reason);
         }
 
@@ -127,9 +140,12 @@ final class TokenForecast {
         String unit = "points".equals(trend.optString("metric")) ? "points" : "percentage-points";
         if (burnPerHour <= 0.05 || lastRem <= 0) return null;
 
-        long minsLeft = Math.max(0L, Math.round(lastRem / (burnPerHour / 60.0)));
-        long etaMs = lastAt + minsLeft * 60_000L;
-        if (etaMs < nowMs) minsLeft = 0L;
+        double estimate = lastRem / (burnPerHour / 60.0);
+        if (!Double.isFinite(estimate) || estimate <= 0 || estimate > 7 * 24 * 60
+                || lastAt > nowMs + 60_000L || nowMs - lastAt > 120_000L) return null;
+        long etaMs = lastAt + Math.round(estimate * 60_000.0);
+        if (etaMs <= nowMs) return null;
+        long minsLeft = (etaMs - nowMs) / 60_000L;
         Boolean before = resetsAt > nowMs ? etaMs < resetsAt : null;
         return new Result("fallback", burnPerHour, unit, minsLeft, etaMs, before, resetsAt, null, null, null);
     }
@@ -138,11 +154,15 @@ final class TokenForecast {
     static String summaryLine(JSONObject account, ZoneId zone, long nowMs) {
         if (account == null || !"connected".equals(TokensModel.effectiveStatus(account, nowMs))) return null;
         Result r = analyze(account, nowMs);
-        if (r.etaAtMs > 0 && r.minutesLeft != null) {
+        if (r.etaAtMs > nowMs && r.minutesLeft != null) {
             StringBuilder sb = new StringBuilder();
-            sb.append("预计 ").append(duration(r.minutesLeft)).append("耗尽（").append(formatEta(r.etaAtMs, zone, nowMs)).append("）");
-            if (Boolean.TRUE.equals(r.beforeReset)) sb.append(" · 早于重置");
-            else if (Boolean.FALSE.equals(r.beforeReset)) sb.append(" · 可撑到重置");
+            if (r.minutesLeft > 1) sb.append("预计 ");
+            sb.append(duration(r.minutesLeft)).append("耗尽");
+            if (Math.abs((r.etaAtMs - nowMs) / 60_000L - r.minutesLeft) <= 1) {
+                sb.append("（").append(formatEta(r.etaAtMs, zone, nowMs)).append("）");
+                if (Boolean.TRUE.equals(r.beforeReset)) sb.append(" · 早于重置");
+                else if (Boolean.FALSE.equals(r.beforeReset)) sb.append(" · 可撑到重置");
+            }
             if (r.burnPerHour != null && r.burnPerHour >= 0.1) {
                 sb.append(" · ").append(new DecimalFormat("0.#").format(r.burnPerHour))
                     .append("points".equals(r.unit) ? " 点/h" : "%/h");
