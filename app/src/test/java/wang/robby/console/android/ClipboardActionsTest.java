@@ -109,6 +109,8 @@ public final class ClipboardActionsTest {
 
     @Test public void insufficientScopeReturnsFriendlyChineseGuidance() {
         String msg = ClipboardActions.explainError(new MobileApi.ApiError(403, "insufficient_scope", "forbidden"));
-        assertTrue(msg.contains("403 insufficient_scope"));
+        assertTrue(msg.contains("没有这项权限"));
+        assertTrue(msg.contains("网页端"));
+        assertFalse(msg.contains("insufficient_scope"));
     }
 }

@@ -92,11 +92,17 @@ public final class ConsoleTheme {
     public TextView text(String value,int size,boolean bold){TextView v=new TextView(context);v.setText(value);v.setTextSize(size);v.setTextColor(bold?ink:muted);v.setFontFeatureSettings("tnum");v.setLineSpacing(dp(2),1);if(bold)v.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));return v;}
     /** Left-aligned large page title, as in the reference app's tab roots. */
     public TextView title(String value){TextView v=new TextView(context);v.setText(value);v.setTextSize(30);v.setTextColor(ink);v.setTypeface(Typeface.create("sans-serif",Typeface.NORMAL));v.setSingleLine(true);v.setEllipsize(android.text.TextUtils.TruncateAt.END);v.setAccessibilityHeading(true);return v;}
+    /** A glass control can sit on another translucent card. Keep accent fills unchanged. */
+    int actionInk(boolean destructive) {
+        if (destructive) return dark ? 0xffffc2b9 : 0xffb12622;
+        return dark ? 0xffb5d3ff : accent;
+    }
+
     public void button(Button b,boolean prominent){
         b.setTextSize(15);b.setAllCaps(false);b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setMinWidth(0);b.setMinimumWidth(0);
         b.setPadding(dp(20),dp(10),dp(20),dp(10));b.setElevation(0);b.setStateListAnimator(null);
-        b.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},new int[]{prominent?0x99ffffff:faint,prominent?Color.WHITE:accent}));
+        b.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},new int[]{prominent?0x99ffffff:faint,prominent?Color.WHITE:actionInk(false)}));
         b.setBackground(ripple(prominent?capsule(accentStrong):glass(-1),-1));press(b);
     }
     public Button button(String label,Runnable action){Button b=new Button(context);b.setText(label);button(b,false);b.setOnClickListener(v->action.run());return b;}

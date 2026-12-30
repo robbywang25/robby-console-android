@@ -18,7 +18,7 @@ import wang.robby.console.android.auth.DeviceAuthorization;
 import wang.robby.console.android.auth.NativePasskeyFlow;
 
 /** Native client. No embedded web content, demo balances, or service credentials. */
-public class MainActivity extends Activity implements AuthCoordinator.Listener, FeatureRenderer.Opener, FeatureRenderer.AccountEventClock, TokensPages.Host, MindBallPage.Host, ClipboardReveal.Host, ClipboardActions.Host, DispatchPage.Host {
+public class MainActivity extends Activity implements AuthCoordinator.Listener, FeatureRenderer.Opener, FeatureRenderer.AccountEventClock, TokensPages.Host, MindBallPage.Host, ClipboardReveal.Host, DispatchPage.Host {
     private int INK, MUTED, ACCENT, BG; private ConsoleTheme theme;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     /** 看板 reads run side by side (overview, Token 额度, …) instead of queueing behind one another. */
@@ -30,6 +30,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         if (auth==null) return;
         long next=auth.sessionGeneration();
         if (next!=eventAuthGeneration) {
+            closeClipboard();
             eventAuthGeneration=next;
             accountDisplayZone.reset();
             updateEventTimeLabels();
@@ -131,7 +132,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         scheduleBoardTick();
     }
     private String group="总览",selectedId=null,project=null;
-    private volatile int generation=0; private boolean resumed=false;
+    private volatile int generation=0; private volatile boolean resumed=false;
     private final Map<String,JSONObject> snapshots=new HashMap<>();
     private final NavigationMemory navigation=new NavigationMemory();
     private RequestedFeature requestedFeature;
@@ -245,10 +246,10 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         if(loggedIn()&&!PreviewMode.isBuild()&&(bootstrapCheckedAt==0||SystemClock.elapsedRealtime()-bootstrapCheckedAt>15*60_000L))syncBootstrap();
         // The red dots mean a newer release is ready, so look quietly, at most every 30 minutes, without opening 关于.
         if(!updateChecking&&!updateBusy()&&(updateCheckedAt==0||SystemClock.elapsedRealtime()-updateCheckedAt>30*60_000L))checkUpdate();}
-    @Override protected void onPause(){resumed=false;PreferenceSyncHub.stopPolling();ticker.removeCallbacks(pageTick);ticker.removeCallbacks(boardTick);
+    @Override protected void onPause(){resumed=false;if(clipboardWindow!=null)clipboardWindow.pause();PreferenceSyncHub.stopPolling();ticker.removeCallbacks(pageTick);ticker.removeCallbacks(boardTick);
         // A translucent page on top (a permission prompt) pauses God but leaves it visible: the system timeout applies again.
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);wake();if(coordinator!=null)coordinator.detach(this);super.onPause();}
-    @Override public void onAuthChanged(){syncEventTimeSession();avatarCheckedAt=0;if(!resumed||isDestroyed())return;syncAuthProfile();++generation;snapshots.clear();if(!loggedIn()){navigation.clear();selectedId=null;project=null;ledgerCursor=null;ledgerPages.clear();viewportReady=false;}build();consumeRequestedFeature();}
+    @Override public void onAuthChanged(){closeClipboard();syncEventTimeSession();avatarCheckedAt=0;if(!resumed||isDestroyed())return;syncAuthProfile();++generation;snapshots.clear();if(!loggedIn()){navigation.clear();selectedId=null;project=null;ledgerCursor=null;ledgerPages.clear();viewportReady=false;}build();consumeRequestedFeature();}
     /** Account side effects are separate from the auth/navigation lifecycle, like build() and openRequestedFeature(). */
     void syncAuthProfile(){if(!PreviewMode.isBuild())PreferenceSyncHub.foreground(this);if(loggedIn())syncAvatar(false);}
     /** A pulled account document changed settings under this page: repaint from the preference files. */
@@ -866,6 +867,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
     private void showFeature(FeatureCatalog.Feature f,boolean refresh){showFeature(f,refresh,null);}
     /** {@code done} runs on the main thread when this call's read has finished (at once when it starts none). */
     private void showFeature(FeatureCatalog.Feature f,boolean refresh,Runnable done) {
+        closeClipboard();
         if ("clipboard".equals(f.id) || "engineering".equals(f.id)) refreshAccountDisplayZone(refresh && done != null);
         saveViewport();viewportReady=false;displayedRoute=routeKey();content.removeAllViews();heading.setText(f.title);
         leading.removeAllViews();leading.addView(theme.circle("back","返回",this::goBack),new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.START|Gravity.CENTER_VERTICAL));
@@ -889,7 +891,9 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
             if(!PreviewMode.isBuild())MindBall.syncAsync(this,AppSecretsSync.PAGE_AGE);if(done!=null)done.run();return;}
         String path=f.path;
         if(f.path.equals("travel-ledger/current/projects")&&project!=null)path="travel-ledger/current/snapshot?project="+Uri.encode(project)+"&limit=40"+(ledgerCursor==null?"":"&cursor="+Uri.encode(ledgerCursor));
-        String key=path; JSONObject cached=key.startsWith("travel-ledger/")?null:snapshots.get(key);
+        String key=path;
+        boolean clipboardPage = "clipboard".equals(key);
+        JSONObject cached = clipboardPage || key.startsWith("travel-ledger/") ? null : snapshots.get(key);
         LinearLayout result=new LinearLayout(this);result.setOrientation(LinearLayout.VERTICAL);content.addView(result);
         // Token pages count a reading older than two minutes as 待更新 (the web's rule), so an older cache reloads at once.
         boolean reload=refresh||cached!=null&&f.path.startsWith("tokens/")&&FeatureRenderer.ageMillis(cached)>120_000L;
@@ -898,7 +902,35 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         if(cached!=null&&!reload){if(done!=null)done.run();return;}
         if(!resumed){if(done!=null)done.run();return;}
         int epoch=++generation;
-        worker.execute(()->{if(epoch!=generation){if(done!=null)runOnUiThread(done);return;}try{JSONObject data=read(key);runOnUiThread(()->{try{if(epoch!=generation||isDestroyed())return;saveViewport();if(!key.startsWith("travel-ledger/"))snapshots.put(key,data);GodWidget.observe(this,key,data);result.removeAllViews();session.setText(idleSession());render(f,result,data);restoreViewport();}finally{if(done!=null)done.run();}});}
+        long sessionId = clipboardPage ? auth.sessionGeneration() : -1;
+        java.util.function.BooleanSupplier onPage = () -> onClipboardPage(epoch, sessionId);
+        worker.execute(() -> {
+            if (epoch != generation) {
+                if (done != null) runOnUiThread(done);
+                return;
+            }
+            try {
+                ClipboardWindow.Sample requested = clipboardPage ? ClipboardWindow.Sample.now() : null;
+                JSONObject data = clipboardPage ? readClipboard(key, onPage) : read(key);
+                ClipboardWindow window = clipboardPage ? new ClipboardWindow(data, requested, onPage) : null;
+                runOnUiThread(() -> {
+                    try {
+                        if (epoch != generation || isDestroyed()) return;
+                        if (clipboardPage) {
+                            if (!onPage.getAsBoolean()) return;
+                            clipboardWindow = window;
+                        } else if (!key.startsWith("travel-ledger/")) snapshots.put(key, data);
+                        saveViewport();
+                        GodWidget.observe(this, key, data);
+                        result.removeAllViews();
+                        session.setText(idleSession());
+                        render(f, result, data);
+                        restoreViewport();
+                    } finally {
+                        if (done != null) done.run();
+                    }
+                });
+            }
         catch(Exception e){runOnUiThread(()->{try{if(epoch!=generation||isDestroyed())return;if("prompt-cheatsheet".equals(f.id)){result.removeAllViews();PromptCheatsheetPage.renderFallback(this,result,explain(f.path,e));restoreViewport();return;}if(!loggedIn()){navigation.clear();viewportReady=false;ledgerCursor=null;ledgerPages.clear();snapshots.clear();ledger.close();selectedId=null;project=null;group="总览";build();error("请重新登录",safeError(e));return;}if(e instanceof MobileApi.ApiError&&((MobileApi.ApiError)e).status==401){snapshots.clear();result.removeAllViews();session.setText("会话需要重新验证");}else if(cached==null)result.removeAllViews();LinearLayout c=theme.card(result);String why=explain(f.path,e);TextView warning=text(why,15,WechatDigest.UNAVAILABLE.equals(why)?MUTED:theme.danger,false);warning.setPadding(0,0,0,dp(12));c.addView(warning);c.addView(button("重试",()->showFeature(f,true)),new LinearLayout.LayoutParams(-1,-2));restoreViewport();}finally{if(done!=null)done.run();}});}});
     }
     private void render(FeatureCatalog.Feature f,LinearLayout result,JSONObject data) {
@@ -1446,7 +1478,7 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
             .setPositiveButton("验证",(d,w)->{String code=field.getText().toString().trim();if(!code.matches("\\d{6}")){error("验证码不正确","请输入 6 位数字。");return;}
                 try{accountWrite(AccountCenter.EMAIL_VERIFY,new JSONObject().put("challengeId",challenge).put("code",code),r->{toast("邮箱已绑定");reloadAccount();});}catch(org.json.JSONException ignored){}}));
     }
-    private void signOut(){requestedFeature.clear();accountDisplayZone.reset();updateEventTimeLabels();++generation;snapshots.clear();GodWidgets.clear(this);accountStatus=null;accountDevices=null;devicesUnfolded=false;navigation.clear();viewportReady=false;selectedId=null;project=null;content.removeAllViews();ledger.close();coordinator.logout();group="总览";build();}
+    private void signOut(){closeClipboard();requestedFeature.clear();accountDisplayZone.reset();updateEventTimeLabels();++generation;snapshots.clear();GodWidgets.clear(this);accountStatus=null;accountDevices=null;devicesUnfolded=false;navigation.clear();viewportReady=false;selectedId=null;project=null;content.removeAllViews();ledger.close();coordinator.logout();group="总览";build();}
     /** System photo picker where available (no storage permission); otherwise any app that offers an image. */
     private void pickAvatar(){
         // Launch directly: package visibility hides the picker from resolveActivity() on Android 11+.
@@ -1657,8 +1689,8 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
     // API 33+ uses the registered OnBackInvokedDispatcher; this is the API 30-32 fallback.
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed(){goBack();}
-    @Override protected void onStop(){accountDisplayZone.invalidate();eventWasBackgrounded=true;saveViewport();viewportReady=false;super.onStop();board=null;accountStatus=null;accountDevices=null;accountNameRead=false;if(ledger!=null)ledger.close();++generation;snapshots.clear();if(auth!=null&&loggedIn()&&content!=null){content.removeAllViews();content.addView(text("God",24,INK,true));}}
-    @Override protected void onDestroy(){++generation;ticker.removeCallbacks(saverDue);if(saver!=null){Dialog d=saver;saver=null;d.dismiss();}nativeLogin.dispose();if(ledger!=null)ledger.dispose();worker.shutdownNow();ExecutorLifecycle.destroy(boardReads);updateCancel.set(true);updater.shutdownNow();if(UpdateReceiver.listener==updateListener)UpdateReceiver.listener=null;super.onDestroy();}
+    @Override protected void onStop(){closeClipboard();accountDisplayZone.invalidate();eventWasBackgrounded=true;saveViewport();viewportReady=false;super.onStop();board=null;accountStatus=null;accountDevices=null;accountNameRead=false;if(ledger!=null)ledger.close();++generation;snapshots.clear();if(auth!=null&&loggedIn()&&content!=null){content.removeAllViews();content.addView(text("God",24,INK,true));}}
+    @Override protected void onDestroy(){closeClipboard();++generation;ticker.removeCallbacks(saverDue);if(saver!=null){Dialog d=saver;saver=null;d.dismiss();}nativeLogin.dispose();if(ledger!=null)ledger.dispose();worker.shutdownNow();ExecutorLifecycle.destroy(boardReads);updateCancel.set(true);updater.shutdownNow();if(UpdateReceiver.listener==updateListener)UpdateReceiver.listener=null;super.onDestroy();}
     private FeatureCatalog.Feature find(String id){return FeatureCatalog.all().stream().filter(f->f.id.equals(id)).findFirst().orElse(null);}
     private void section(String title){TextView t=text(title,15,INK,true);t.setAccessibilityHeading(true);t.setPadding(dp(6),dp(12),0,dp(8));content.addView(t);}
     private LinearLayout card(){return theme.card(content);}
@@ -1710,46 +1742,140 @@ public class MainActivity extends Activity implements AuthCoordinator.Listener, 
         TiboWatch.enable(this);
         if(!getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()))tiboFix("battery");
     }
-    /** One cloud clipboard item's text, read on the worker; never cached in {@code snapshots}. */
-    @Override public void revealClipboard(String id,java.util.function.Consumer<String> shown,java.util.function.Consumer<String> failed){
-        worker.execute(()->{try{String text=ClipboardReveal.content(read(ClipboardReveal.route(id)),id);runOnUiThread(()->{if(!isDestroyed())shown.accept(text);});}
-            catch(Exception e){runOnUiThread(()->{if(!isDestroyed())failed.accept(safeError(e));});}});
+    private ClipboardWindow clipboardWindow;
+    @Override public ClipboardWindow clipboardWindow() { return clipboardWindow; }
+
+    private void closeClipboard() {
+        if (clipboardWindow != null) clipboardWindow.close();
+        clipboardWindow = null;
+    }
+
+    private boolean onClipboardPage(int epoch, long sessionId) {
+        return !isDestroyed() && resumed && epoch == generation && auth != null
+                && auth.sessionGeneration() == sessionId && "clipboard".equals(selectedId);
+    }
+
+    private JSONObject readClipboard(String route, java.util.function.BooleanSupplier allow) throws Exception {
+        MobileApi.requireCurrent(allow);
+        return PreviewMode.isBuild() ? PreviewMode.data(route) : api.get(route, allow);
+    }
+
+    private static String clipboardFailure(Exception problem) {
+        if (problem instanceof MobileApi.ApiError) return ClipboardActions.explainError(problem);
+        if (problem instanceof IllegalArgumentException) return "条目已到期或发生变化，请刷新后重新核对。";
+        return "操作未完成，请刷新并核对记录。";
+    }
+
+    @Override public void revealClipboard(ClipboardWindow.Read read, java.util.function.Consumer<String> shown,
+                                          java.util.function.Consumer<String> failed) {
+        worker.execute(() -> {
+            try {
+                String path = ClipboardReveal.route(read.row.id());
+                String text = read.row.verifiedText(readClipboard(path, read::allow));
+                if (!read.allow()) { runOnUiThread(read::dismiss); return; }
+                runOnUiThread(() -> {
+                    if (read.allow()) shown.accept(text);
+                    else read.dismiss();
+                });
+            } catch (Exception problem) {
+                String why = clipboardFailure(problem);
+                runOnUiThread(() -> { if (read.current()) failed.accept(why); });
+            }
+        });
+    }
+
+    @Override public void checkClipboardVersion(ClipboardWindow.Read read,
+                                                java.util.function.Consumer<ClipboardWindow.Version> ready,
+                                                java.util.function.Consumer<String> failed) {
+        if (!PreviewMode.isBuild() && federatedSession()) { failed.accept(ClipboardActions.federatedNotice()); return; }
+        worker.execute(() -> {
+            try {
+                JSONObject state = readClipboard(AccountCenter.CLIPBOARD_MUTATION_STATE, read::showing);
+                ClipboardWindow.Version version = read.row.version(state);
+                runOnUiThread(() -> {
+                    if (read.showing()) ready.accept(version);
+                    else read.dismiss();
+                });
+            } catch (Exception problem) {
+                String why = clipboardFailure(problem);
+                runOnUiThread(() -> { if (read.current()) failed.accept(why); });
+            }
+        });
+    }
+
+    @Override public void submitClipboard(ClipboardWindow.Write write, Runnable done, java.util.function.Consumer<String> failed) {
+        if (!write.allow()) { write.finish(); failed.accept("记录已变化，请下拉刷新。"); return; }
+        if (PreviewMode.isBuild()) {
+            write.finish();
+            failed.accept("仅供预览，未发送任何修改。");
+            return;
+        }
+        if (federatedSession()) { write.finish(); failed.accept(ClipboardActions.federatedNotice()); return; }
+        worker.execute(() -> {
+            try {
+                boolean trash = write.intent == ClipboardWindow.Intent.TRASH;
+                JSONObject state = readClipboard(trash ? AccountCenter.CLIPBOARD_TRASH_STATE
+                        : AccountCenter.CLIPBOARD_MUTATION_STATE, write::allow);
+                ClipboardWindow.Version version = write.row.version(state);
+                JSONObject body = write.body(version);
+                String path = trash ? ClipboardActions.trashRoute(write.row.id()) : ClipboardActions.visibilityRoute(write.row.id());
+                String key = MobileApi.newIdempotencyKey();
+                ClipboardReceipt receipt = ClipboardReceipt.change(key, write, version);
+                ClipboardReceipt.Result result = receipt.submit(
+                        () -> api.post(path, body, key, write::allow),
+                        () -> api.get(receipt.stateRoute(), write::currentWrite));
+                runOnUiThread(() -> {
+                    if (!write.currentWrite()) return;
+                    write.finish();
+                    if (result == ClipboardReceipt.Result.UNKNOWN) {
+                        failed.accept(result.message(""));
+                        return;
+                    }
+                    done.run();
+                    String success = trash ? "已移入回收站" :
+                            write.intent == ClipboardWindow.Intent.PUBLISH ? "已设为公开" : "已设为私密";
+                    toast(result.message(success));
+                    FeatureCatalog.Feature f = find("clipboard");
+                    if (f != null) showFeature(f, true);
+                });
+            } catch (Exception problem) {
+                String why = clipboardFailure(problem);
+                runOnUiThread(() -> {
+                    if (!write.currentWrite()) return;
+                    write.finish();
+                    failed.accept(why);
+                });
+            }
+        });
     }
     @Override public void clipboardCreate(String content,int ttlDays,String idempotencyKey,Runnable onDone,java.util.function.Consumer<String> onError){
         if(PreviewMode.isBuild()){onError.accept("界面预览不写入真实云端剪贴板。");return;}
         if(federatedSession()){onError.accept(ClipboardActions.federatedNotice());return;}
-        worker.execute(()->{
-            try{api.post(AccountCenter.CLIPBOARD_CREATE,ClipboardActions.createBody(content,ttlDays),idempotencyKey);
-                runOnUiThread(()->{if(isDestroyed())return;snapshots.remove("clipboard");onDone.run();toast("已创建私密剪贴内容");FeatureCatalog.Feature f=find("clipboard");if(f!=null&&"clipboard".equals(selectedId))showFeature(f,true);});}
-            catch(Exception e){runOnUiThread(()->{if(!isDestroyed())onError.accept(ClipboardActions.explainError(e));});}
-        });
-    }
-    @Override public void clipboardToggleVisibility(JSONObject itemMeta,boolean makePublic,Runnable onDone,java.util.function.Consumer<String> onError){
-        if(PreviewMode.isBuild()){onError.accept("界面预览不修改真实可见性。");return;}
-        if(federatedSession()){onError.accept(ClipboardActions.federatedNotice());return;}
-        String id=itemMeta==null?"":itemMeta.optString("id","");
-        worker.execute(()->{
-            try{JSONObject src=ClipboardActions.hasCasFields(itemMeta)?itemMeta:ClipboardActions.findItemById(api.get(AccountCenter.CLIPBOARD_MUTATION_STATE),id);
-                if(!ClipboardActions.hasCasFields(src))throw new IllegalStateException("未找到该条目的版本信息，请下拉刷新");
-                int rev=src.optInt("revision",-1);String hash=src.optString("contentHash","");
-                api.post(ClipboardActions.visibilityRoute(id),ClipboardActions.visibilityBody(id,rev,hash,makePublic),MobileApi.newIdempotencyKey());
-                runOnUiThread(()->{if(isDestroyed())return;snapshots.remove("clipboard");onDone.run();FeatureCatalog.Feature f=find("clipboard");if(f!=null&&"clipboard".equals(selectedId))showFeature(f,true);});}
-            catch(Exception e){runOnUiThread(()->{if(!isDestroyed())onError.accept(ClipboardActions.explainError(e));});}
-        });
-    }
-    @Override public void clipboardTrash(JSONObject itemMeta,Runnable onDone,java.util.function.Consumer<String> onError){
-        if(PreviewMode.isBuild()){onError.accept("界面预览不执行回收站操作。");return;}
-        if(federatedSession()){onError.accept(ClipboardActions.federatedNotice());return;}
-        String id=itemMeta==null?"":itemMeta.optString("id","");
-        worker.execute(()->{
-            try{JSONObject src=ClipboardActions.hasCasFields(itemMeta)?itemMeta:ClipboardActions.findItemById(api.get(AccountCenter.CLIPBOARD_TRASH_STATE),id);
-                if(!ClipboardActions.hasCasFields(src))src=ClipboardActions.findItemById(api.get(AccountCenter.CLIPBOARD_MUTATION_STATE),id);
-                if(!ClipboardActions.hasCasFields(src))throw new IllegalStateException("未找到该条目的版本信息，请下拉刷新");
-                int rev=src.optInt("revision",-1);String hash=src.optString("contentHash","");
-                boolean isPub=src.has("isPublic")?Boolean.TRUE.equals(src.opt("isPublic")):Boolean.TRUE.equals(itemMeta.opt("isPublic"));
-                api.post(ClipboardActions.trashRoute(id),ClipboardActions.trashBody(id,rev,hash,isPub),MobileApi.newIdempotencyKey());
-                runOnUiThread(()->{if(isDestroyed())return;snapshots.remove("clipboard");onDone.run();FeatureCatalog.Feature f=find("clipboard");if(f!=null&&"clipboard".equals(selectedId))showFeature(f,true);});}
-            catch(Exception e){runOnUiThread(()->{if(!isDestroyed())onError.accept(ClipboardActions.explainError(e));});}
+        int epoch = generation;
+        long sessionId = auth.sessionGeneration();
+        java.util.function.BooleanSupplier onPage = () -> onClipboardPage(epoch, sessionId);
+        worker.execute(() -> {
+            try {
+                JSONObject body = ClipboardActions.createBody(content, ttlDays);
+                ClipboardReceipt receipt = ClipboardReceipt.create(idempotencyKey, content, ttlDays);
+                ClipboardReceipt.Result result = receipt.submit(
+                        () -> api.post(AccountCenter.CLIPBOARD_CREATE, body, idempotencyKey, onPage),
+                        () -> api.get(receipt.stateRoute(), onPage));
+                runOnUiThread(() -> {
+                    if (!onPage.getAsBoolean()) return;
+                    if (result == ClipboardReceipt.Result.UNKNOWN) {
+                        onError.accept(result.message(""));
+                        return;
+                    }
+                    onDone.run();
+                    toast(result.message("已创建私密剪贴内容"));
+                    FeatureCatalog.Feature f = find("clipboard");
+                    if (f != null) showFeature(f, true);
+                });
+            } catch (Exception problem) {
+                String message = clipboardFailure(problem);
+                runOnUiThread(() -> { if (onPage.getAsBoolean()) onError.accept(message); });
+            }
         });
     }
     @Override public void dispatchControl(JSONObject body,Runnable onDone,java.util.function.Consumer<String> onError){

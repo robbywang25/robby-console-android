@@ -582,6 +582,7 @@ public final class FeatureRenderer {
         ClipboardActions.addCreateHeaderCard(u.context, u.theme, u.root);
         LinearLayout c = u.card("当前内容"); u.metrics(c, "条数", String.valueOf(total), "公开", String.valueOf(publicCount), "私密", String.valueOf(total - publicCount));
         u.row(c, "来源", source(obj(p, "sourceStatus")));
+        if (Boolean.TRUE.equals(p.opt("partial"))) u.row(c, "部分记录未载入", "下拉刷新");
         LinearLayout g = u.list("剪贴内容"); int i = 0;
         // Each row opens to its masked body; the text is read for that one item only when 显示内容 is tapped.
         for (JSONObject n : rows(p, "items")) { String id = n.optString("id", "");
@@ -590,10 +591,7 @@ public final class FeatureRenderer {
             java.util.function.Function<ZoneId,String> metadata = zone ->
                     join("创建 " + date(n,"createdAt",zone), "到期 " + date(n,"expiresAt",zone));
             u.expand(g, title, scope, metadata.apply(clock == null ? ZoneId.systemDefault() : clock.eventTimeZone()),
-                    "clipboard|" + id, body -> {
-                        ClipboardReveal.fill(u.context, u.theme, body, id);
-                        ClipboardActions.fillItemControls(u.context, u.theme, body, n);
-                    }, (head,label) -> {
+                    "clipboard|" + id, body -> ClipboardReveal.fill(u.context, u.theme, body, n), (head,label) -> {
                         if (clock != null) clock.watchEventTime(head, zone -> {
                             String next = metadata.apply(zone);
                             label.setText(next); head.setContentDescription(title + "，" + scope + "，" + next);
@@ -601,7 +599,7 @@ public final class FeatureRenderer {
                     });
         }
         empty(u, p, "items", "暂无剪贴内容");
-        u.explain("列表只含元数据；点开一条再点「显示内容」才读取这一条正文，60 秒后自动隐藏，不保存在手机上。");
+        u.explain("点「显示内容」或「公开前预览」才读取单条正文。正文最多显示 60 秒，原条目先到期就提前隐藏。已复制到系统剪贴板的内容由系统管理。");
     }
     private static void ledger(UI u, JSONObject p) {
         if (p.optJSONArray("projects") != null) {

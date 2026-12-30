@@ -6,7 +6,14 @@ final class PreviewMode {
  private static boolean signedOut, realUpdate, realUU, realLight;
  static boolean isBuild(){return true;}
  static boolean loggedIn(){return !signedOut;}
- static void configure(android.app.Activity activity,Intent intent){signedOut=intent.getBooleanExtra("preview_signed_out",false);realUpdate=intent.getBooleanExtra("preview_real_update",false);realUU=realUU||intent.getBooleanExtra("preview_real_uu",false);realLight=realLight||intent.getBooleanExtra("preview_real_light",false);}
+ private static volatile java.time.Instant clipboardStart = java.time.Instant.now();
+ private static volatile boolean shortClipboard, delayedClipboard, changedClipboard;
+ static void configure(android.app.Activity activity,Intent intent){
+  clipboardStart = java.time.Instant.now();
+  shortClipboard = intent.getBooleanExtra("preview_clipboard_short", false);
+  delayedClipboard = intent.getBooleanExtra("preview_clipboard_slow", false);
+  changedClipboard = intent.getBooleanExtra("preview_clipboard_changed", false);
+  signedOut=intent.getBooleanExtra("preview_signed_out",false);realUpdate=intent.getBooleanExtra("preview_real_update",false);realUU=realUU||intent.getBooleanExtra("preview_real_uu",false);realLight=realLight||intent.getBooleanExtra("preview_real_light",false);}
  /**
   * Opt-in device check of the real GitHub path: the preview pretends to be 0.3.0, so it finds and downloads the
   * newest release and verifies its SHA-256; the package check then stops it, because the preview is another package.
@@ -174,6 +181,20 @@ final class PreviewMode {
   return new JSONObject().put("schemaVersion",1).put("site","deepseek.robby.wang").put("checkedAt",time).put("models",models)
    .put("response",new JSONObject().put("endpoint","https://api.deepseek.com/models").put("method","GET").put("status",200).put("fetchedAt",time).put("stale",false).put("refreshFailed",false).put("body",body));
  }
+ private static final String PRIVATE_ID = "0123456789abcdef0123456789abcdef";
+ private static final String PUBLIC_ID = "fedcba9876543210fedcba9876543210";
+ private static String clipboardText(String id) {
+  return PRIVATE_ID.equals(id) ? "合成的剪贴内容，只用于界面预览。\nhttps://example.com/preview" : "第二条合成的公开演示内容";
+ }
+
+ private static JSONObject clipboardRow(String id) throws Exception {
+  boolean visible = PUBLIC_ID.equals(id);
+  long lifetime = visible ? 3600 : shortClipboard ? 20 : 86400;
+  return new JSONObject().put("id", id).put("isPublic", visible)
+    .put("createdAt", clipboardStart.minusSeconds(600).toString())
+    .put("expiresAt", clipboardStart.plusSeconds(lifetime).toString());
+ }
+
  static JSONObject data(String path)throws Exception{
  String time=java.time.Instant.now().toString();
  if(path.equals("overview"))return new JSONObject("{\"apiVersion\":\"2026-08-01\",\"summary\":{\"servicesOnline\":18,\"servicesKnown\":20,\"servicesTotal\":22,\"infrastructureInstances\":4,\"domainAssets\":12},\"status\":{\"schemaVersion\":2,\"summary\":{},\"sites\":[],\"upstreams\":[]},\"notices\":[{\"title\":\"演示域名即将到期\",\"severity\":\"warning\",\"detail\":\"合成提醒 · 请查看域名资产\"}]} ").put("generatedAt",time).put("status",status(time));
@@ -250,9 +271,17 @@ final class PreviewMode {
                  {"market":"美股","label":"合成指数 乙","price":7712.57,"change":21.8,"changePct":0.28}]}
   """.replace("NOW",time)).put("generatedAt",time);
  if(path.equals("clipboard"))return new JSONObject().put("apiVersion","2026-07-01").put("generatedAt",time).put("partial",false).put("stale",false).put("sourceStatus",new JSONObject().put("available",true).put("stale",false))
-  .put("items",new org.json.JSONArray().put(new JSONObject().put("id","0123456789abcdef0123456789abcdef").put("isPublic",false).put("createdAt",time).put("expiresAt",java.time.Instant.now().plusSeconds(86400).toString()))
-   .put(new JSONObject().put("id","fedcba9876543210fedcba9876543210").put("isPublic",true).put("createdAt",time).put("expiresAt",java.time.Instant.now().plusSeconds(3600).toString())));
- if(path.matches("clipboard/[a-f0-9]{32}/reveal"))return new JSONObject().put("apiVersion","2026-07-01").put("item",new JSONObject().put("id",path.split("/")[1]).put("content","合成的剪贴内容，只用于界面预览。\nhttps://example.com/preview"));
+   .put("items",new org.json.JSONArray().put(clipboardRow(PRIVATE_ID)).put(clipboardRow(PUBLIC_ID)));
+ if(path.matches("clipboard/[a-f0-9]{32}/reveal")){
+  String id=path.split("/")[1];
+  if(delayedClipboard && PRIVATE_ID.equals(id))Thread.sleep(5000);
+  return new JSONObject().put("apiVersion","2026-07-01").put("item",clipboardRow(id).put("content",clipboardText(id)));
+ }
+ if(path.equals(AccountCenter.CLIPBOARD_MUTATION_STATE)){
+  JSONObject item=clipboardRow(PRIVATE_ID).put("revision",1)
+    .put("contentHash",ClipboardActions.sha256Hex(changedClipboard ? "已替换的合成内容" : clipboardText(PRIVATE_ID)));
+  return new JSONObject().put("schemaVersion",1).put("generatedAt",time).put("items",new org.json.JSONArray().put(item));
+ }
  if(path.equals("wechat/digest"))return WechatDigest.exampleResponse(java.time.Instant.now());
  throw new IllegalStateException("此预览不连接真实服务");
  }

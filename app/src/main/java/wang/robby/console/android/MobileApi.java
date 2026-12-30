@@ -6,6 +6,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import wang.robby.console.android.auth.AuthSession;
 
 /** Bounded, no-redirect, bearer-only transport to the fixed private mobile API. */
@@ -42,11 +43,28 @@ public final class MobileApi {
      * screen stuck on "重新验证" until the cached access token naturally ages out. Writes never retry.
      */
     public JSONObject get(String path) throws Exception {
+        return get(path, () -> true);
+    }
+
+    JSONObject get(String path, BooleanSupplier current) throws Exception {
         checkedPath(path);
-        long started=android.os.SystemClock.elapsedRealtime();String token=auth.accessToken();long signed=android.os.SystemClock.elapsedRealtime();
-        try { JSONObject result=request("GET",path,null,token,null);timing(path,started,signed);return result; }
-        catch (ApiError error) { if (!retryWithFreshToken(error)) throw error; }
-        return request("GET",path,null,auth.accessToken(true),null);
+        requireCurrent(current);
+        long started = android.os.SystemClock.elapsedRealtime();
+        String token = auth.accessToken();
+        long signed = android.os.SystemClock.elapsedRealtime();
+        try {
+            JSONObject result = request("GET", path, null, token, null, current);
+            timing(path, started, signed);
+            return result;
+        } catch (ApiError error) {
+            if (!retryWithFreshToken(error)) throw error;
+        }
+        requireCurrent(current);
+        return request("GET", path, null, auth.accessToken(true), null, current);
+    }
+
+    static void requireCurrent(BooleanSupplier current) throws IOException {
+        if (!current.getAsBoolean()) throw new IOException("记录或会话已变化，请重新核对");
     }
 
     /** Prefer `/api/mobile/v1/engineering/v2` (or bootstrap-configured path) and fall back to legacy `engineering` on 404/503. */
@@ -101,11 +119,12 @@ public final class MobileApi {
             throw new ApiError(status,code,switch(status){case 401->"会话已失效，请重新登录";case 403->"需要重新登录一次，授权 God 保存头像";case 413->"头像文件过大";case 415,422->"头像格式不受支持";case 429->"请求较多，请稍后再试";default->status>=500?"服务暂不可用，请稍后重试":"服务器未返回预期结果";});
         }finally{c.disconnect();}
     }
-    /** How many response bytes may be read. Engineering and reveal routes allow 1 MiB; snapshot allows 2 MiB; 409 carries conflict wrappers. */
+    /** How many response bytes may be read. A valid clipboard body can exceed 1 MiB only after JSON escaping. */
     static int responseLimit(int status, String path) {
         String route = path == null ? "" : path.split("\\?", 2)[0];
         if (status == 200 || status == 201) {
             if (route.startsWith("travel-ledger/current/snapshot")) return 2097152;
+            if (route.matches("clipboard/[a-f0-9]{32}/reveal")) return 1_310_720;
             if (route.endsWith("/reveal") || route.startsWith("engineering")) return 1048576;
             return 524288;
         }
@@ -120,14 +139,20 @@ public final class MobileApi {
         return post(path, body, null);
     }
     public JSONObject post(String path,JSONObject body,String idempotencyKey) throws Exception {
+        return post(path, body, idempotencyKey, () -> true);
+    }
+    JSONObject post(String path, JSONObject body, String idempotencyKey, BooleanSupplier current) throws Exception {
         checkedPath(path);
-        if(!writable(path))throw new IllegalArgumentException("写入接口未登记");
-        return request("POST",path,body,auth.accessToken(),idempotencyKey);
+        if (!writable(path)) throw new IllegalArgumentException("写入接口未登记");
+        requireCurrent(current);
+        return request("POST", path, body, auth.accessToken(), idempotencyKey, current);
     }
     /** Writes go only to registered routes; the lamp's versioned app-secrets path is the one write with a query. */
     static boolean writable(String path){return path.matches("travel-ledger/(entry-writes|people-writes)/(prepare|commit|resolve)")||AccountCenter.writeRoute(path)||AccountCenter.APP_SECRETS_V2.equals(path);}
-    private JSONObject request(String method,String path,JSONObject body,String accessToken,String idempotencyKey) throws Exception {
+    private JSONObject request(String method,String path,JSONObject body,String accessToken,
+                               String idempotencyKey, BooleanSupplier current) throws Exception {
         checkedPath(path);
+        requireCurrent(current);
         String route = path.split("\\?", 2)[0];
         URL url = new URL("https://god.robby.wang/api/mobile/v1/" + path);
         HttpURLConnection c = (HttpURLConnection) url.openConnection();
@@ -145,7 +170,22 @@ public final class MobileApi {
         // (most of a read's time from the phone); anything that did not finish cleanly is disconnected instead.
         boolean reusable=false;
         try {
-            if(body!=null){byte[] bytes=body.toString().getBytes(StandardCharsets.UTF_8);int maxBody="POST".equals(method)&&AccountCenter.CLIPBOARD_CREATE.equals(route)?1_310_720:16384;if(bytes.length>maxBody)throw new IOException("提交内容过大");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json; charset=utf-8");c.setFixedLengthStreamingMode(bytes.length);try(OutputStream out=c.getOutputStream()){out.write(bytes);}}
+            if (body != null) {
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                int maxBody = "POST".equals(method) && AccountCenter.CLIPBOARD_CREATE.equals(route) ? 1_310_720 : 16384;
+                if (bytes.length > maxBody) throw new IOException("提交内容过大");
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                c.setFixedLengthStreamingMode(bytes.length);
+                requireCurrent(current);
+                try (OutputStream out = c.getOutputStream()) {
+                    // The handshake can outlast a short-lived item. Never retry a write.
+                    requireCurrent(current);
+                    out.write(bytes);
+                }
+            } else {
+                requireCurrent(current);
+            }
             int status = c.getResponseCode();
             int max=responseLimit(status, path);
             String type = c.getContentType();JSONObject result=null;

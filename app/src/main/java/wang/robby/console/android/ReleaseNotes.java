@@ -15,6 +15,12 @@ final class ReleaseNotes {
         Entry(String version, String date, String headline, String... items) { this.version = version; this.date = date; this.headline = headline; this.items = List.of(items); }
     }
     static final List<Entry> ALL = List.of(
+        new Entry("0.52.3", "2026-12-30", "云剪贴板公开前先核对正文",
+            "公开前先核对正文，版本有变化时需重新确认。设回私密仍只需一步。",
+            "正文最多显示 60 秒。记录到期、收起、切换条目或退到后台时立即隐藏。",
+            "修复显示正文后操作按钮消失的问题。隐藏正文不会清除系统剪贴板里的副本。",
+            "提交后会核对实际结果，区分已生效、后来又有变化和暂未查清。",
+            "深色模式下，半透明按钮上的文字更容易看清。"),
         new Entry("0.52.2", "2026-12-29", "额度显示和耗尽时间更准确",
             "余额不会被进位显示成满额，微小余量与真正的零分开显示。",
             "看板和小组件按实际余额显示提醒颜色，小组件刷新时也会核对来源时间。",

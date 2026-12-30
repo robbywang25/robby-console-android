@@ -14,7 +14,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.function.Consumer;
-import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -32,8 +31,7 @@ final class ClipboardActions {
     }
 
     interface Host extends CreateSender {
-        void clipboardToggleVisibility(JSONObject itemMeta, boolean makePublic, Runnable onDone, Consumer<String> onError);
-        void clipboardTrash(JSONObject itemMeta, Runnable onDone, Consumer<String> onError);
+        ClipboardWindow clipboardWindow();
     }
 
     /** One dialog's in-memory create attempt and completion callbacks. */
@@ -97,10 +95,20 @@ final class ClipboardActions {
         }
     }
 
+    /** Match the server's whitespace check without trimming any submitted text. */
+    static boolean blank(String value) {
+        if (value == null) return true;
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (!Character.isSpaceChar(ch) && ch != 0xfeff && (ch < 9 || ch > 13)) return false;
+        }
+        return true;
+    }
+
     static JSONObject createBody(String content, int ttlDays) {
-        if (content == null || content.trim().isEmpty()) throw new IllegalArgumentException("请输入剪贴内容");
+        if (blank(content)) throw new IllegalArgumentException("请输入剪贴内容");
         if (ttlDays != 7 && ttlDays != 30) throw new IllegalArgumentException("有效期仅支持 7 天或 30 天");
-        if (content.getBytes(StandardCharsets.UTF_8).length > 1_048_576) throw new IllegalArgumentException("内容超过 1 MiB 上限");
+        if (!ClipboardReveal.validText(content)) throw new IllegalArgumentException("内容过长或包含无效字符，最多 20 万个字符且不超过 256 KB。");
         String hash = sha256Hex(content);
         try {
             return new JSONObject()
@@ -156,23 +164,6 @@ final class ClipboardActions {
         return "clipboard/" + id + "/actions/trash";
     }
 
-    static JSONObject findItemById(JSONObject statePayload, String id) {
-        if (statePayload == null || !ClipboardReveal.validId(id)) return null;
-        JSONArray items = statePayload.optJSONArray("items");
-        if (items == null) return null;
-        for (int i = 0; i < items.length(); i++) {
-            JSONObject item = items.optJSONObject(i);
-            if (item != null && id.equals(item.optString("id", ""))) return item;
-        }
-        return null;
-    }
-
-    static boolean hasCasFields(JSONObject item) {
-        return item != null
-            && item.opt("revision") instanceof Number n && n.intValue() >= 1
-            && validHash(item.optString("contentHash", ""));
-    }
-
     static boolean validHash(String hash) {
         return hash != null && hash.matches("[a-f0-9]{64}");
     }
@@ -181,13 +172,13 @@ final class ClipboardActions {
     static String explainError(Exception e) {
         if (e instanceof MobileApi.ApiError api) {
             if (api.status == 403 || "insufficient_scope".equals(api.code)) {
-                return "当前登录未授予云剪贴板写入或回收站权限（403 insufficient_scope），请在网页端完成写入或使用具备对应权限的会话。";
+                return "当前账号没有这项权限。请确认登录方式，或在网页端操作。";
             }
             if (api.status == 409) {
                 if ("full".equals(api.code)) return "回收站已满（最多保留 64 条），请先在网页端清理。";
                 return "该条目在云端已变化或已被移动，请下拉刷新后再试。";
             }
-            if (api.status == 404) return "云剪贴板写入接口尚未启用或条目已过期。";
+            if (api.status == 404) return "找不到这条记录，可能已到期或被移除。";
         }
         String msg = e == null ? null : e.getMessage();
         return msg != null && msg.matches("[\\p{IsHan}，。、；：！？ ·…A-Za-z0-9()-]{1,120}")
@@ -205,52 +196,18 @@ final class ClipboardActions {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = theme.dp(10);
-        Button createBtn = theme.button("新建私密剪贴", () -> showCreateDialog(ctx, theme, host));
+        Button createBtn = theme.button("新建私密剪贴", () -> {
+            ClipboardWindow window = host.clipboardWindow();
+            if (window == null) return;
+            window.hide();
+            showCreateDialog(ctx, theme, host, window);
+        });
         theme.button(createBtn, true);
         bar.addView(createBtn, new LinearLayout.LayoutParams(-1, -2));
         root.addView(bar, lp);
     }
 
-    static void fillItemControls(Context ctx, ConsoleTheme theme, LinearLayout body, JSONObject itemMeta) {
-        String id = itemMeta == null ? "" : itemMeta.optString("id", "");
-        if (!ClipboardReveal.validId(id) || !(ctx instanceof Host host)) return;
-        boolean isPublic = Boolean.TRUE.equals(itemMeta.opt("isPublic"));
-
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, theme.dp(8), 0, 0);
-
-        TextView feedback = theme.text("", 12, false);
-        feedback.setPadding(0, theme.dp(6), 0, 0);
-        feedback.setVisibility(android.view.View.GONE);
-
-        Button visBtn = theme.button(isPublic ? "设为私密" : "设为公开", () -> {
-            feedback.setVisibility(android.view.View.VISIBLE);
-            feedback.setTextColor(theme.muted);
-            feedback.setText("正在更新可见性…");
-            host.clipboardToggleVisibility(itemMeta, !isPublic,
-                () -> {
-                    feedback.setTextColor(theme.success);
-                    feedback.setText(isPublic ? "已设为私密" : "已设为公开");
-                },
-                err -> {
-                    feedback.setTextColor(theme.danger);
-                    feedback.setText(err);
-                });
-        });
-        row.addView(visBtn, new LinearLayout.LayoutParams(0, -2, 1));
-
-        Button trashBtn = theme.button("移入回收站", () -> showTrashConfirm(ctx, theme, host, itemMeta, feedback));
-        trashBtn.setTextColor(theme.danger);
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, -2, 1);
-        tp.leftMargin = theme.dp(8);
-        row.addView(trashBtn, tp);
-
-        body.addView(row);
-        body.addView(feedback);
-    }
-
-    private static void showCreateDialog(Context ctx, ConsoleTheme theme, Host host) {
+    private static void showCreateDialog(Context ctx, ConsoleTheme theme, Host host, ClipboardWindow window) {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
         int p = theme.dp(20);
@@ -258,11 +215,16 @@ final class ClipboardActions {
 
         EditText input = new EditText(ctx);
         theme.input(input);
+        input.setSaveEnabled(false);
+        input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setImportantForContentCapture(android.view.View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
+        input.setImeOptions(input.getImeOptions() | android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         input.setHint("输入要保存的私密文本…");
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setMinLines(3);
         input.setMaxLines(6);
         box.addView(input);
+        box.addView(theme.text("未保存的草稿会在离开页面或切换账号时清除。", 12, false));
 
         TextView ttlLabel = theme.text("保留时长", 13, true);
         ttlLabel.setPadding(0, theme.dp(12), 0, theme.dp(4));
@@ -271,10 +233,10 @@ final class ClipboardActions {
         RadioGroup ttlGroup = new RadioGroup(ctx);
         ttlGroup.setOrientation(RadioGroup.HORIZONTAL);
         RadioButton d7 = new RadioButton(ctx);
-        d7.setText("7 天");
+        d7.setText(R.string.clipboard_seven_days);
         d7.setId(android.view.View.generateViewId());
         RadioButton d30 = new RadioButton(ctx);
-        d30.setText("30 天");
+        d30.setText(R.string.clipboard_thirty_days);
         d30.setId(android.view.View.generateViewId());
         ttlGroup.addView(d7);
         LinearLayout.LayoutParams lp30 = new LinearLayout.LayoutParams(-2, -2);
@@ -289,7 +251,16 @@ final class ClipboardActions {
             .setNegativeButton("取消", null)
             .setPositiveButton("创建", null)
             .create();
+        if (!PreviewMode.isBuild() && dlg.getWindow() != null) {
+            dlg.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        Runnable clear = () -> { input.setText(""); dlg.dismiss(); };
+        dlg.setOnDismissListener(ignored -> {
+            input.setText("");
+            window.releaseDraft(clear);
+        });
         dlg.show();
+        window.trackDraft(clear);
         theme.dialog(dlg);
         CreateDraft draft = new CreateDraft(host, dlg::dismiss,
             msg -> showAlert(ctx, theme, "创建未完成", msg), pending -> {
@@ -302,8 +273,9 @@ final class ClipboardActions {
                 dlg.setCancelable(!pending);
             });
         dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (window != host.clipboardWindow()) { clear.run(); return; }
             String text = input.getText().toString();
-            if (text.trim().isEmpty()) {
+            if (blank(text)) {
                 input.setError("请输入内容");
                 return;
             }
@@ -312,28 +284,16 @@ final class ClipboardActions {
         });
     }
 
-    private static void showTrashConfirm(Context ctx, ConsoleTheme theme, Host host, JSONObject itemMeta, TextView feedback) {
+    static AlertDialog showTrashConfirm(Context ctx, ConsoleTheme theme, Runnable confirm) {
         AlertDialog dlg = new AlertDialog.Builder(ctx)
             .setTitle("移入回收站？")
-            .setMessage("该剪贴内容将从可见列表移除，并在原有效期内保留于回收站（不支持永久删除，恢复仅在有效期内可用）。")
+            .setMessage("移入后将从列表移除，已公开的内容会撤回。有效期内可以从网页恢复，已复制的副本仍会保留。")
             .setNegativeButton("取消", null)
-            .setPositiveButton("移入回收站", (d, w) -> {
-                feedback.setVisibility(android.view.View.VISIBLE);
-                feedback.setTextColor(theme.muted);
-                feedback.setText("正在移入回收站…");
-                host.clipboardTrash(itemMeta,
-                    () -> {
-                        feedback.setTextColor(theme.success);
-                        feedback.setText("已移入回收站");
-                    },
-                    err -> {
-                        feedback.setTextColor(theme.danger);
-                        feedback.setText(err);
-                    });
-            })
+            .setPositiveButton("移入回收站", (d, w) -> confirm.run())
             .create();
         dlg.show();
         theme.dialog(dlg);
+        return dlg;
     }
 
     private static void showAlert(Context ctx, ConsoleTheme theme, String title, String msg) {
